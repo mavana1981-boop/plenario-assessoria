@@ -166,6 +166,7 @@
                 onclick="atualizarResultados(false)" title="Consulta a Câmara e marca cada item como aprovado, rejeitado, retirado, adiado...">
           <i class="fas fa-sync-alt me-1"></i>Atualizar resultados
         </button>
+        <div id="resultados-resumo" class="mt-1" style="display:none;"></div>
       </div>
     </div>
 
@@ -4866,6 +4867,44 @@ function _badgeResultado(r){
   const placar = r.placar ? ' — ' + _escRes(r.placar) : '';
   return `<span class="badge bg-${r.cor}${escuro} ms-1" title="${_escRes(r.detalhe).replace(/"/g,'&quot;')}"><i class="fas fa-gavel me-1"></i>${_escRes(r.rotulo)}${placar}</span>`;
 }
+// Contagem das proposições da pauta por resultado (cada proposição conta uma vez, mesmo que apareça
+// em mais de um quadro da tela)
+const _RES_MERITO = ['aprovado', 'aprovado_texto_base', 'aprovado_1turno'];
+function resumoResultados(mapa){
+  const el = document.getElementById('resultados-resumo');
+  if(!el) return;
+  const ids = new Set();
+  document.querySelectorAll('.resultado-item[data-resultado-id]').forEach(x => { if(x.dataset.resultadoId) ids.add(x.dataset.resultadoId); });
+  const n = {merito:0, urgencia:0, rejeitadas:0, retiradas:0, adiadas:0, prejudicadas:0, sem:0};
+  ids.forEach(id => {
+    const c = (mapa && mapa[id] && mapa[id].categoria) || 'sem_registro';
+    if(_RES_MERITO.includes(c)) n.merito++;
+    else if(c === 'urgencia_aprovada') n.urgencia++;
+    else if(c === 'rejeitado' || c === 'urgencia_rejeitada') n.rejeitadas++;
+    else if(c === 'retirado') n.retiradas++;
+    else if(c === 'adiado' || c === 'nao_apreciado') n.adiadas++;
+    else if(c === 'prejudicado') n.prejudicadas++;
+    else n.sem++;
+  });
+  const aprov = n.merito + n.urgencia;
+  if(!mapa || Object.keys(mapa).length === 0 || ids.size === n.sem){ el.style.display = 'none'; return; }
+  const pl = (q, um, varios) => `${q} ${q === 1 ? um : varios}`;
+  const partes = [];
+  let det = [];
+  if(n.merito) det.push(pl(n.merito, 'no mérito', 'no mérito'));
+  if(n.urgencia) det.push(pl(n.urgencia, 'urgência', 'urgências'));
+  partes.push(`<span class="badge bg-success" style="font-size:.85rem;"><i class="fas fa-check me-1"></i>${pl(aprov, 'proposição aprovada', 'proposições aprovadas')}</span>` +
+              (det.length ? ` <span class="text-muted">(${det.join(' · ')})</span>` : ''));
+  if(n.rejeitadas) partes.push(`<span class="badge bg-danger">${pl(n.rejeitadas, 'rejeitada', 'rejeitadas')}</span>`);
+  if(n.retiradas) partes.push(`<span class="badge bg-secondary">${pl(n.retiradas, 'retirada de pauta', 'retiradas de pauta')}</span>`);
+  if(n.adiadas) partes.push(`<span class="badge bg-warning text-dark">${pl(n.adiadas, 'adiada/não apreciada', 'adiadas/não apreciadas')}</span>`);
+  if(n.prejudicadas) partes.push(`<span class="badge bg-dark">${pl(n.prejudicadas, 'prejudicada', 'prejudicadas')}</span>`);
+  if(n.sem) partes.push(`<span class="text-muted">${n.sem} sem deliberação registrada</span>`);
+  el.innerHTML = partes.join(' ') + ` <span class="text-muted">· de ${ids.size} na pauta</span>`;
+  el.style.display = '';
+}
+document.addEventListener('DOMContentLoaded', () => resumoResultados({{ (resultados_mapa or {}) | tojson }}));
+
 async function atualizarResultados(auto){
   const btn = document.getElementById('btn-atualizar-resultados');
   const st  = document.getElementById('resultados-status');
@@ -4881,6 +4920,7 @@ async function atualizarResultados(auto){
       el.innerHTML = _badgeResultado(r);
       if(r && r.categoria !== 'sem_registro') n++;
     });
+    resumoResultados(j.resultados);
     const quando = (j.atualizado_em||'').replace(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2}).*/, '$3/$2/$1 $4');
     if(st) st.textContent = `atualizados em ${quando} — ${n} item(ns) com deliberação registrada`;
   }catch(e){
