@@ -4887,6 +4887,11 @@ function resumoResultados(mapa){
     else n.sem++;
   });
   const aprov = n.merito + n.urgencia;
+  const st = document.getElementById('resultados-status');
+  if(st && mapa && Object.keys(mapa).length){
+    const base = st.textContent.replace(/\s*·\s*\d+ aprovad[ao]s?.*$/, '').trim();
+    st.innerHTML = _escRes(base) + ` · <strong class="text-success">${aprov} ${aprov === 1 ? 'aprovada' : 'aprovadas'}</strong>`;
+  }
   if(!mapa || Object.keys(mapa).length === 0 || ids.size === n.sem){ el.style.display = 'none'; return; }
   const pl = (q, um, varios) => `${q} ${q === 1 ? um : varios}`;
   const partes = [];
@@ -4920,9 +4925,9 @@ async function atualizarResultados(auto){
       el.innerHTML = _badgeResultado(r);
       if(r && r.categoria !== 'sem_registro') n++;
     });
-    resumoResultados(j.resultados);
     const quando = (j.atualizado_em||'').replace(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2}).*/, '$3/$2/$1 $4');
     if(st) st.textContent = `atualizados em ${quando} — ${n} item(ns) com deliberação registrada`;
+    resumoResultados(j.resultados);
   }catch(e){
     if(st) st.textContent = 'não foi possível consultar a Câmara agora' + (auto ? '' : ' (' + e.message + ')');
   }finally{
