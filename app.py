@@ -2500,6 +2500,7 @@ def view_pauta(evento_id):
                            itens_atribuidos=itens_atribuidos,
                            evento_passado=evento_passado,
                            resultados_atualizados_em=resultados_atualizados_em,
+                           resultados_mapa=resultados,
                            auto_atualizar_resultados=auto_atualizar_resultados)
 
 @app.route('/save_item', methods=['POST'])
