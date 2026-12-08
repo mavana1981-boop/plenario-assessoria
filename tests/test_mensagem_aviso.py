@@ -1,0 +1,84 @@
+import json, sqlite3, sys, os
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from mensagem_aviso import gerar_mensagem, classificar, extrair_proposicoes
+
+ITEM = {'projeto': 'PL 1234/2025', 'ementa': '<b>Dispõe</b> sobre X.', 'autor': 'Dep. Fulano',
+        'relator': 'Dep. Beltrano', 'orientacao': 'não', 'resumo': 'Cria o programa X'}
+
+def busca(sigla, num, ano, ordem):
+    if (num, ano) == ('1234', '2025') or ordem == '3':
+        return dict(ITEM)
+    return None
+
+def test_extrair():
+    assert extrair_proposicoes('PL nº 1.234/2025 e REQ 55/25') == [('PL', '1234', '2025'), ('REQ', '55', '2025')]
+
+def test_iniciada_encerrada():
+    assert gerar_mensagem('Plenário', 'Iniciada a Ordem do Dia')[0] == 'iniciada'
+    assert gerar_mensagem('Plenário', 'Encerrada a Ordem do Dia')[0] == 'encerrada_ordem'
+    assert gerar_mensagem('Plenário', 'Encerrada a sessão deliberativa')[0] == 'encerrada_sessao'
+
+def test_votacao_com_proposicao():
+    tipo, msg = gerar_mensagem('Infoleg', 'Votação nominal do PL 1234/2025 - substitutivo', busca)
+    assert tipo == 'votacao'
+    assert '_Substitutivo_ - PL 1234/2025' in msg and '*Cria o programa X*' in msg
+    assert '*OPOSIÇÃO ORIENTA: NÃO*' in msg
+
+def test_votacao_sem_proposicao_fica_em_branco():
+    tipo, msg = gerar_mensagem('Infoleg', 'Painel aberto para votação nominal', busca)
+    assert tipo == 'votacao'
+    assert msg == ('‼ *ATENÇÃO* ‼\n\n*VOTAÇÃO NOMINAL EM PLENÁRIO AGORA*\n\n_____ - _____\n\n*_____*'
+                   '\n\n*OPOSIÇÃO ORIENTA: A DEFINIR*')
+    assert gerar_mensagem('Infoleg', 'Aprovado simbolicamente o projeto')[1] == \
+        '✅ O *_____* foi *APROVADO SIMBOLICAMENTE*'
+    assert '*SIM*: _____ votos' in gerar_mensagem('Infoleg', 'Rejeitado o requerimento de urgência')[1]
+
+def test_aprovado_simbolico_e_nominal():
+    assert gerar_mensagem('Infoleg', 'Aprovado o PL 1234/2025', busca)[1] == \
+        '✅ O *PL 1234/2025* — *Cria o programa X* foi *APROVADO SIMBOLICAMENTE*'
+    tipo, msg = gerar_mensagem('Infoleg', 'Aprovado o PL 9/2024. Sim: 300; Não: 120; Abst: 2', busca)
+    assert tipo == 'aprovado_nominal' and '*PL 9/2024*' in msg and '*SIM*: 300' in msg and '*Abstenção*: 2' in msg
+
+def test_requerimento():
+    tipo, msg = gerar_mensagem('Infoleg', 'Aprovado o requerimento de urgência (REQ 55/2025) para o PL 1234/2025', busca)
+    assert tipo == 'resultado_req'
+    assert msg == '✅ O Requerimento de *Urgência* do *PL 1234/2025* foi *APROVADO SIMBOLICAMENTE*'
+
+def test_apresentacao_item():
+    tipo, msg = gerar_mensagem('Infoleg', 'Em discussão o item 3 da pauta', busca)
+    assert tipo == 'apresentacao' and 'Ementa:* _*Dispõe* sobre X._' in msg and '*Relator:* Dep. Beltrano' in msg
+
+def test_emenda_isolada_e_desconhecido():
+    assert gerar_mensagem('Infoleg', 'Aprovada a emenda 3 ao PL 1234/2025', busca) == (None, '')
+    assert gerar_mensagem('Infoleg', 'Bom dia, deputados', busca) == (None, '')
+
+def test_integracao_banco(tmp_path):
+    import importlib, flask
+    db = str(tmp_path / 't.db')
+    def get_conn(): return sqlite3.connect(db)
+    c = get_conn()
+    c.execute('CREATE TABLE pauta_cache_db (evento_id INTEGER PRIMARY KEY, json_pauta TEXT, last_updated TEXT, last_saved_by TEXT)')
+    c.execute('CREATE TABLE notas (item_key TEXT PRIMARY KEY, orientacao TEXT)')
+    c.execute('CREATE TABLE resumos_ia (evento_id INTEGER, id_proposicao TEXT, resumo TEXT)')
+    import avisos_infoleg as av
+    hoje = av._agora().strftime('%Y-%m-%d')
+    itens = [{'ordem': '1', 'id_principal': 77, 'projeto': 'REQ 55/2025 ao PL 1234/2025',
+              'projeto_original': 'REQ 55/2025', 'ementa': 'Urgência', 'autor': 'A', 'relator': ''},
+             {'ordem': '2', 'id_principal': 88, 'projeto': 'PL 1234/2025', 'projeto_original': 'PL 1234/2025',
+              'ementa': 'Dispõe sobre X.', 'autor': 'Dep. Fulano', 'relator': 'Dep. Beltrano'}]
+    c.execute('INSERT INTO pauta_cache_db VALUES (1, ?, ?, NULL)', (json.dumps(itens), hoje + ' 10:00:00'))
+    c.execute("INSERT INTO notas VALUES ('PROP_88', 'SIM')")
+    c.execute("INSERT INTO resumos_ia VALUES (1, '88', 'Cria o programa X')")
+    c.commit(); c.close()
+    av._get_conn, av._use_pg = get_conn, False
+    av._criar_tabelas()
+    av._enviar_push = lambda *a: None
+    aid = av.registrar_aviso('Infoleg', 'Votação nominal do PL 1234/2025 - mérito')
+    c = get_conn()
+    tipo, msg = c.execute('SELECT tipo_msg, mensagem FROM infoleg_avisos WHERE id=?', (aid,)).fetchone()
+    assert tipo == 'votacao' and '_Mérito_ - PL 1234/2025' in msg and 'ORIENTA: SIM' in msg and 'Cria o programa X' in msg
+    c.execute("INSERT INTO infoleg_avisos (recebido_em, titulo, texto, hash) VALUES (?, 'Infoleg', 'Encerrada a sessão', 'x')", (hoje + ' 11:00:00',))
+    c.commit(); c.close()
+    av._preencher_antigos()
+    c = get_conn()
+    assert c.execute("SELECT tipo_msg FROM infoleg_avisos WHERE hash='x'").fetchone()[0] == 'encerrada_sessao'
