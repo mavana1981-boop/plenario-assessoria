@@ -141,8 +141,11 @@ def classificar(titulo, texto):
             return 'aprovado_simbolico', {}
         return 'rejeitado_nominal', {'votos': {'sim': '', 'nao': '', 'abs': ''}}
 
-    if re.search(r'votacao nominal|processo nominal|painel (eletronico )?(aberto|de votacao)|abert[ao] o painel'
-                 r'|abertura do painel|em votacao nominal|votacao no painel', t):
+    # "Abertura do painel" é a abertura do registro de presença da sessão, não votação.
+    if re.search(r'abertura do painel|abert[ao] o painel|painel (eletronico )?aberto', t) and 'votacao' not in t:
+        return None, {}
+
+    if re.search(r'votacao nominal|processo nominal|em votacao nominal|votacao no painel|painel de votacao', t):
         return 'votacao', {'objeto': _objeto_votacao(t, bruto)}
 
     if re.search(r'\bem (discussao|apreciacao|votacao)\b|\banunciad[ao]\b|\bpassa-se (a|ao)\b|\bchamad[ao] o item\b'
@@ -217,6 +220,8 @@ def montar(tipo, item, extras):
                 f'\n*SIM*: {v.get("sim") or LACUNA} votos\n*NÃO*: {v.get("nao") or LACUNA} votos{linha_abs}')
     return ''
 
+
+VERSAO = '2'  # mude quando o reconhecimento mudar: os avisos do log são refeitos uma vez
 
 ROTULOS = {
     'apresentacao': 'Apresentação', 'votacao': 'Votação nominal', 'aprovado_simbolico': 'Aprovado simbolicamente',

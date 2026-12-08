@@ -298,9 +298,18 @@ def _preencher_antigos():
         conn = _get_conn()
         c = conn.cursor()
         try:
-            c.execute('SELECT id, recebido_em, titulo, texto FROM infoleg_avisos WHERE mensagem IS NULL '
-                      'ORDER BY id DESC LIMIT 300')
+            from mensagem_aviso import VERSAO
+            c.execute('SELECT valor FROM app_config WHERE chave = ?', ('msg_aviso_versao',))
+            r = c.fetchone()
+            refazer_todos = not r or r[0] != VERSAO
+            filtro = '' if refazer_todos else 'WHERE mensagem IS NULL '
+            c.execute('SELECT id, recebido_em, titulo, texto FROM infoleg_avisos ' + filtro +
+                      'ORDER BY id DESC LIMIT 500')
             rows = c.fetchall()
+            if refazer_todos:
+                c.execute('DELETE FROM app_config WHERE chave = ?', ('msg_aviso_versao',))
+                c.execute('INSERT INTO app_config (chave, valor) VALUES (?, ?)', ('msg_aviso_versao', VERSAO))
+                conn.commit()
         finally:
             conn.close()
         for aid, rec, tit, txt in rows:
