@@ -22,6 +22,10 @@
     .aviso .txt{white-space:pre-wrap;margin-top:2px}
     .dia{font-size:.78rem;font-weight:700;text-transform:uppercase;color:#7a8696;margin:18px 0 8px}
     code.url{word-break:break-all;font-size:.8rem}
+    .msg{margin-top:8px;background:#f0fdf4;border:1px solid #25D366;border-radius:8px;padding:8px 10px}
+    .msg .cab{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:.75rem;color:#128C7E;font-weight:600;margin-bottom:4px}
+    .msg pre{white-space:pre-wrap;font-family:inherit;font-size:.86rem;margin:0}
+    .msg.sem{background:#f7f7f7;border-color:#ddd;color:#7a8696;font-size:.8rem}
   </style>
 </head>
 <body>
@@ -91,6 +95,29 @@
   document.getElementById('btn-som').onclick = () => { som = !som; localStorageSet('avisos_som', som?'1':'0'); atualizaBtnSom(); if(som) bip(); };
   atualizaBtnSom();
 
+  function blocoMsg(a){
+    if (!a.mensagem) return `<div class="msg sem" data-id="${a.id}">Sem modelo de mensagem para este aviso
+      <button class="btn btn-link btn-sm p-0 ms-2 refazer">refazer</button></div>`;
+    return `<div class="msg" data-id="${a.id}">
+      <div class="cab"><span><i class="fab fa-whatsapp me-1"></i>Mensagem${a.tipo_msg ? ' — ' + esc(a.tipo_msg) : ''}</span>
+        <span><button class="btn btn-success btn-sm py-0 copiar"><i class="fas fa-copy me-1"></i>Copiar</button>
+        <button class="btn btn-outline-secondary btn-sm py-0 refazer" title="Gerar de novo com a pauta e a orientação atuais"><i class="fas fa-rotate"></i></button></span></div>
+      <pre>${esc(a.mensagem)}</pre></div>`;
+  }
+  lista.addEventListener('click', async ev => {
+    const box = ev.target.closest('.msg'); if (!box) return;
+    if (ev.target.closest('.copiar')) {
+      const b = ev.target.closest('.copiar');
+      try { await navigator.clipboard.writeText(box.querySelector('pre').textContent); b.innerHTML = '<i class="fas fa-check me-1"></i>Copiado'; }
+      catch(e) { b.textContent = 'Erro ao copiar'; }
+      setTimeout(() => b.innerHTML = '<i class="fas fa-copy me-1"></i>Copiar', 2000);
+    } else if (ev.target.closest('.refazer')) {
+      const r = await fetch('/api/avisos/' + box.dataset.id + '/mensagem', {method:'POST'});
+      const d = await r.json();
+      if (d.ok) box.outerHTML = blocoMsg({id: box.dataset.id, mensagem: d.mensagem, tipo_msg: d.tipo_msg});
+    }
+  });
+
   let ultimoDia = null;
   function render(avisos, novos){
     // avisos chegam do mais novo para o mais antigo
@@ -103,7 +130,7 @@
       el.className = 'aviso' + (novos ? ' novo' : '');
       el.innerHTML = `<div class="d-flex justify-content-between gap-2">
           <div class="tit">${esc(a.titulo)}</div><div class="hora">${esc((hora||'').slice(0,8))}</div></div>
-          <div class="txt">${esc(a.texto)}</div>`;
+          <div class="txt">${esc(a.texto)}</div>${blocoMsg(a)}`;
       el.dataset.dia = dia;
       frag.appendChild(el);
     });

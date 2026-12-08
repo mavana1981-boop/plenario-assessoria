@@ -60,6 +60,16 @@ def _criar_tabelas():
         c.execute('''CREATE TABLE IF NOT EXISTS app_config (
             chave TEXT PRIMARY KEY, valor TEXT)''')
         conn.commit()
+        # Mensagem gerada no modelo do "Mensagens Plenário" (guardada junto do aviso, no log)
+        for col in ('mensagem', 'tipo_msg'):
+            try:
+                if _use_pg:
+                    c.execute(f'ALTER TABLE infoleg_avisos ADD COLUMN IF NOT EXISTS {col} TEXT')
+                else:
+                    c.execute(f'ALTER TABLE infoleg_avisos ADD COLUMN {col} TEXT')
+                conn.commit()
+            except Exception:
+                conn.rollback()
         c.execute('SELECT MAX(id) FROM infoleg_avisos')
         row = c.fetchone()
         global _ultimo_id
@@ -178,6 +188,130 @@ def _enviar_push(titulo, texto, aviso_id):
     logger.info(f'[avisos] push #{aviso_id}: {enviados} enviados, {len(mortos)} inscrições removidas')
 
 
+# ─── Mensagem no modelo do "Mensagens Plenário" ──────────────────────────────
+def _pautas_recentes(data_ref):
+    """Pautas guardadas, começando pelas atualizadas no dia do aviso."""
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT evento_id, json_pauta, last_updated FROM pauta_cache_db '
+                  'ORDER BY last_updated DESC LIMIT 20')
+        rows = c.fetchall()
+    finally:
+        conn.close()
+    rows = sorted(rows, key=lambda r: (str(r[2] or '')[:10] != data_ref, ))
+    out = []
+    for ev, js, _ in rows:
+        try:
+            out.append((ev, json.loads(js or '[]')))
+        except Exception:
+            continue
+    return out
+
+
+def _dados_item(evento_id, item, projeto):
+    id_p = str(item.get('id_principal') or '')
+    resumo = orientacao = ''
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        try:
+            c.execute('SELECT resumo FROM resumos_ia WHERE evento_id = ? AND id_proposicao = ?', (evento_id, id_p))
+            r = c.fetchone()
+            resumo = (r[0] or '').strip() if r else ''
+        except Exception:
+            conn.rollback()
+        try:
+            c.execute('SELECT orientacao FROM notas WHERE item_key = ?', (f'PROP_{id_p}',))
+            r = c.fetchone()
+            orientacao = (r[0] or '').strip() if r else ''
+        except Exception:
+            conn.rollback()
+    finally:
+        conn.close()
+    return {'projeto': projeto, 'ementa': item.get('ementa') or '', 'autor': item.get('autor') or '',
+            'relator': item.get('relator') or '', 'orientacao': orientacao or item.get('orientacao') or '',
+            'resumo': resumo}
+
+
+def _buscador(data_ref):
+    from mensagem_aviso import extrair_proposicoes
+    pautas = None
+
+    def buscar(sigla, num, ano, ordem):
+        nonlocal pautas
+        if pautas is None:
+            pautas = _pautas_recentes(data_ref)
+        if ordem:
+            # "Item N" só é confiável na pauta do próprio dia
+            for ev, itens in pautas[:1]:
+                for it in itens:
+                    if str(it.get('ordem')) == str(ordem):
+                        orig = (it.get('projeto_original') or it.get('projeto') or '').split(' ao ')[0].strip()
+                        return _dados_item(ev, it, orig)
+            return None
+        rotulo = f'{sigla} {num}/{ano}'
+        parcial = None
+        for ev, itens in pautas:
+            for it in itens:
+                orig = (it.get('projeto_original') or '').split(' ao ')[0]
+                ref = (it.get('projeto') or '').split(' ao ')[1] if ' ao ' in (it.get('projeto') or '') else ''
+                for codigos, eh_ref in ((extrair_proposicoes(orig), False), (extrair_proposicoes(ref), True)):
+                    for s2, n2, a2 in codigos:
+                        if (n2, a2) != (num, ano):
+                            continue
+                        if s2 == sigla and not eh_ref:
+                            return _dados_item(ev, it, rotulo)
+                        if parcial is None:
+                            parcial = (ev, it)
+        if parcial:
+            return _dados_item(parcial[0], parcial[1], rotulo)
+        return None
+    return buscar
+
+
+def gerar_mensagem_aviso(titulo, texto, recebido_em=None):
+    """(tipo, mensagem) — nunca levanta exceção (um aviso não pode se perder por causa da mensagem)."""
+    try:
+        from mensagem_aviso import gerar_mensagem
+        data_ref = (recebido_em or _agora().strftime('%Y-%m-%d'))[:10]
+        return gerar_mensagem(titulo, texto, _buscador(data_ref))
+    except Exception as e:
+        logger.warning(f'[avisos] não gerou mensagem: {e}')
+        return None, ''
+
+
+def _gravar_mensagem(aviso_id, tipo, mensagem):
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('UPDATE infoleg_avisos SET mensagem = ?, tipo_msg = ? WHERE id = ?',
+                  (mensagem or '', tipo or '', aviso_id))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _preencher_antigos():
+    """Gera a mensagem dos avisos que chegaram antes desta função existir."""
+    try:
+        conn = _get_conn()
+        c = conn.cursor()
+        try:
+            c.execute('SELECT id, recebido_em, titulo, texto FROM infoleg_avisos WHERE mensagem IS NULL '
+                      'ORDER BY id DESC LIMIT 300')
+            rows = c.fetchall()
+        finally:
+            conn.close()
+        for aid, rec, tit, txt in rows:
+            tipo, msg = gerar_mensagem_aviso(tit, txt, rec)
+            _gravar_mensagem(aid, tipo, msg)
+        if rows:
+            logger.info(f'[avisos] mensagens geradas para {len(rows)} avisos antigos')
+    except Exception as e:
+        logger.warning(f'[avisos] preenchimento de mensagens antigas falhou: {e}')
+
+
 # ─── Recebimento ─────────────────────────────────────────────────────────────
 def _ler_campos():
     """Aceita query string, formulário, JSON ou texto puro — o MacroDroid pode mandar de vários jeitos."""
@@ -212,6 +346,7 @@ def registrar_aviso(titulo, texto):
     global _ultimo_id
     h = hashlib.sha1(f'{titulo}\n{texto}'.encode()).hexdigest()
     agora = _agora()
+    tipo_msg, mensagem = gerar_mensagem_aviso(titulo, texto, agora.strftime('%Y-%m-%d'))
     limite = (agora - timedelta(minutes=2)).strftime('%Y-%m-%d %H:%M:%S')
     with _lock:
         conn = _get_conn()
@@ -220,14 +355,14 @@ def registrar_aviso(titulo, texto):
             c.execute('SELECT id FROM infoleg_avisos WHERE hash = ? AND recebido_em >= ?', (h, limite))
             if c.fetchone():
                 return None
-            valores = (agora.strftime('%Y-%m-%d %H:%M:%S'), titulo, texto, h)
+            valores = (agora.strftime('%Y-%m-%d %H:%M:%S'), titulo, texto, h, mensagem or '', tipo_msg or '')
+            sql = ('INSERT INTO infoleg_avisos (recebido_em, titulo, texto, hash, mensagem, tipo_msg) '
+                   'VALUES (?, ?, ?, ?, ?, ?)')
             if _use_pg:
-                c.execute('INSERT INTO infoleg_avisos (recebido_em, titulo, texto, hash) '
-                          'VALUES (?, ?, ?, ?) RETURNING id', valores)
+                c.execute(sql + ' RETURNING id', valores)
                 novo_id = c.fetchone()[0]
             else:
-                c.execute('INSERT INTO infoleg_avisos (recebido_em, titulo, texto, hash) VALUES (?, ?, ?, ?)',
-                          valores)
+                c.execute(sql, valores)
                 novo_id = c.lastrowid
             conn.commit()
         finally:
@@ -269,9 +404,11 @@ def listar_avisos():
     conn = _get_conn()
     c = conn.cursor()
     try:
-        c.execute('SELECT id, recebido_em, titulo, texto FROM infoleg_avisos WHERE id > ? '
+        c.execute('SELECT id, recebido_em, titulo, texto, mensagem, tipo_msg FROM infoleg_avisos WHERE id > ? '
                   'ORDER BY id DESC LIMIT ?', (apos, limite))
-        avisos = [{'id': r[0], 'recebido_em': r[1], 'titulo': r[2] or '', 'texto': r[3] or ''}
+        from mensagem_aviso import ROTULOS
+        avisos = [{'id': r[0], 'recebido_em': r[1], 'titulo': r[2] or '', 'texto': r[3] or '',
+                   'mensagem': r[4] or '', 'tipo_msg': ROTULOS.get(r[5] or '', '')}
                   for r in c.fetchall()]
     finally:
         conn.close()
@@ -297,6 +434,25 @@ def aviso_teste():
     novo_id = registrar_aviso('Teste — Pauta Plenário',
                               f'Aviso de teste enviado às {_agora().strftime("%H:%M:%S")}')
     return jsonify({'ok': True, 'id': novo_id})
+
+
+@avisos_bp.route('/api/avisos/<int:aviso_id>/mensagem', methods=['POST'])
+@login_required
+def regerar_mensagem(aviso_id):
+    """Refaz a mensagem de um aviso (ex.: a pauta ou a orientação foram preenchidas depois)."""
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT recebido_em, titulo, texto FROM infoleg_avisos WHERE id = ?', (aviso_id,))
+        row = c.fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return jsonify({'ok': False, 'erro': 'aviso não encontrado'}), 404
+    tipo, msg = gerar_mensagem_aviso(row[1], row[2], row[0])
+    _gravar_mensagem(aviso_id, tipo, msg)
+    from mensagem_aviso import ROTULOS
+    return jsonify({'ok': True, 'mensagem': msg, 'tipo_msg': ROTULOS.get(tipo or '', '')})
 
 
 # ─── Inscrição de aparelhos para Web Push ────────────────────────────────────
@@ -349,6 +505,7 @@ def init_avisos(app, get_conn, use_postgres):
     try:
         _criar_tabelas()
         logger.info('✅ Avisos do Infoleg prontos')
+        threading.Thread(target=_preencher_antigos, daemon=True).start()
     except Exception as e:
         logger.error(f'❌ Avisos do Infoleg: erro ao criar tabelas: {e}')
     app.register_blueprint(avisos_bp)
