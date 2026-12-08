@@ -626,6 +626,9 @@ with app.app_context():
             'ALTER TABLE notas ADD COLUMN IF NOT EXISTS responsavel_username TEXT' if USE_POSTGRES else 'ALTER TABLE notas ADD COLUMN responsavel_username TEXT',
             # Migração: adiciona id_principal na tabela orientacoes_grupo (substitui item_key)
             'ALTER TABLE orientacoes_grupo ADD COLUMN IF NOT EXISTS id_principal TEXT' if USE_POSTGRES else 'ALTER TABLE orientacoes_grupo ADD COLUMN id_principal TEXT',
+            # Reordenação manual da pauta (quem e quando)
+            'ALTER TABLE pauta_cache_db ADD COLUMN IF NOT EXISTS reordered_at TEXT' if USE_POSTGRES else 'ALTER TABLE pauta_cache_db ADD COLUMN reordered_at TEXT',
+            'ALTER TABLE pauta_cache_db ADD COLUMN IF NOT EXISTS reordered_by TEXT' if USE_POSTGRES else 'ALTER TABLE pauta_cache_db ADD COLUMN reordered_by TEXT',
         ]
         for sql in migrações:
             try: c.execute(sql)
@@ -2117,6 +2120,11 @@ def fetch_pauta(evento_id, force_reload=False):
 
         c.execute('INSERT OR REPLACE INTO pauta_cache_db (evento_id, json_pauta, last_updated) VALUES (?, ?, ?)',
                   (evento_id, json.dumps(itens), now_str))
+        # Ordem oficial recém-buscada: desfaz qualquer reordenação manual anterior
+        try:
+            c.execute('UPDATE pauta_cache_db SET reordered_at = NULL, reordered_by = NULL WHERE evento_id = ?', (evento_id,))
+        except Exception:
+            pass
         conn.commit()
         pauta_cache[cache_key] = {'timestamp': now, 'itens': itens}
         conn.close()
@@ -2339,6 +2347,16 @@ def view_pauta(evento_id):
     c = conn.cursor()
     last_updated = None
     last_saved_user = None
+    reordered_at = None
+    reordered_by = None
+    try:
+        c.execute("SELECT reordered_at, reordered_by FROM pauta_cache_db WHERE evento_id = ?", (evento_id,))
+        row_r = c.fetchone()
+        if row_r:
+            reordered_at, reordered_by = row_r[0], row_r[1]
+    except Exception:
+        try: conn.rollback()
+        except Exception: pass
     try:
         c.execute("SELECT last_updated, last_saved_by FROM pauta_cache_db WHERE evento_id = ?", (evento_id,))
         row = c.fetchone()
@@ -2489,6 +2507,7 @@ def view_pauta(evento_id):
         or str(resultados_atualizados_em)[:10] <= data_evento)
 
     return render_template('pauta.html', evento_id=evento_id, evento=evento, itens=itens,
+                           reordered_at=reordered_at, reordered_by=reordered_by,
                            from_cache=from_cache, user_role=current_user.role,
                            user_categoria=current_user.categoria,
                            last_updated=last_updated, last_saved_user=last_saved_user,
@@ -6808,6 +6827,66 @@ def reenriquecer_ementas(evento_id):
         return jsonify({'error': str(e), 'traceback': traceback.format_exc()}), 500
     finally:
         conn.close()
+
+
+@app.route('/reordenar_pauta/<int:evento_id>', methods=['POST'])
+@login_required
+def reordenar_pauta(evento_id):
+    """Reordena os itens da pauta conforme a lista de id_principal recebida e
+    grava a nova ordem no cache, com data/hora e usuário. Só um "Atualizar Pauta"
+    (rebusca no PDF/API oficiais) desfaz a reordenação manual."""
+    if current_user.categoria == 'restrito':
+        return jsonify({'error': 'Sem permissão'}), 403
+    data = request.get_json(silent=True) or {}
+    nova_ordem = data.get('ordem') or []
+    if not isinstance(nova_ordem, list) or not nova_ordem:
+        return jsonify({'error': 'Lista "ordem" obrigatória'}), 400
+
+    conn = get_conn()
+    c = conn.cursor()
+    try:
+        c.execute("SELECT json_pauta FROM pauta_cache_db WHERE evento_id = ?", (evento_id,))
+        row = c.fetchone()
+        if not row:
+            conn.close()
+            return jsonify({'error': 'Cache da pauta não encontrado — carregue a pauta antes de reordenar'}), 404
+        itens = json.loads(row[0])
+    except Exception as e:
+        conn.close()
+        return jsonify({'error': f'Erro ao carregar cache: {e}'}), 500
+
+    por_id = {}
+    for it in itens:
+        por_id.setdefault(str(it.get('id_principal', '')), []).append(it)
+
+    itens_reord, usados = [], set()
+    for id_p in (str(x) for x in nova_ordem):
+        if id_p in usados or id_p not in por_id:
+            continue
+        itens_reord.extend(por_id[id_p])
+        usados.add(id_p)
+    # Itens que não vieram na lista ficam no fim, na ordem em que estavam
+    for it in itens:
+        if str(it.get('id_principal', '')) not in usados:
+            itens_reord.append(it)
+
+    for i, it in enumerate(itens_reord, start=1):
+        it['ordem'] = str(i)
+
+    now_str = now_brasilia().strftime('%Y-%m-%d %H:%M:%S')
+    quem = current_user.display_name() if hasattr(current_user, 'display_name') else current_user.username
+
+    try:
+        c.execute('UPDATE pauta_cache_db SET json_pauta = ?, reordered_at = ?, reordered_by = ?, last_updated = ? WHERE evento_id = ?',
+                  (json.dumps(itens_reord), now_str, quem, now_str, evento_id))
+        conn.commit()
+        pauta_cache.pop(str(evento_id), None)
+        conn.close()
+        return jsonify({'ok': True, 'reordered_at': now_str, 'reordered_by': quem, 'total': len(itens_reord)})
+    except Exception as e:
+        conn.close()
+        logger.error(f'reordenar_pauta erro: {e}')
+        return jsonify({'error': str(e)}), 500
 
 
 @app.route('/extra_pauta/<int:evento_id>', methods=['GET'])
