@@ -25,7 +25,7 @@ def test_votacao_com_proposicao():
     assert '*OPOSIÇÃO ORIENTA: NÃO*' in msg
 
 def test_votacao_sem_proposicao_fica_em_branco():
-    tipo, msg = gerar_mensagem('Infoleg', 'Painel aberto para votação nominal', busca)
+    tipo, msg = gerar_mensagem('Infoleg', 'Plenário: votação nominal em andamento', busca)
     assert tipo == 'votacao'
     assert msg == ('‼ *ATENÇÃO* ‼\n\n*VOTAÇÃO NOMINAL EM PLENÁRIO AGORA*\n\n_____ - _____\n\n*_____*'
                    '\n\n*OPOSIÇÃO ORIENTA: A DEFINIR*')
@@ -82,3 +82,6 @@ def test_integracao_banco(tmp_path):
     av._preencher_antigos()
     c = get_conn()
     assert c.execute("SELECT tipo_msg FROM infoleg_avisos WHERE hash='x'").fetchone()[0] == 'encerrada_sessao'
+
+def test_abertura_do_painel_nao_e_votacao():
+    assert gerar_mensagem('Infoleg', 'Plenário: Abertura do painel às 08:00 - EXTRAORDINÁRIA Nº 196 - 04/12/2026') == (None, '')
