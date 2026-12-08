@@ -27,8 +27,11 @@ def test_votacao_com_proposicao():
 def test_votacao_sem_proposicao_fica_em_branco():
     tipo, msg = gerar_mensagem('Infoleg', 'Painel aberto para votação nominal', busca)
     assert tipo == 'votacao'
-    assert 'VOTAÇÃO NOMINAL EM PLENÁRIO AGORA' in msg and 'A DEFINIR' in msg
-    assert '**' not in msg
+    assert msg == ('‼ *ATENÇÃO* ‼\n\n*VOTAÇÃO NOMINAL EM PLENÁRIO AGORA*\n\n_____ - _____\n\n*_____*'
+                   '\n\n*OPOSIÇÃO ORIENTA: A DEFINIR*')
+    assert gerar_mensagem('Infoleg', 'Aprovado simbolicamente o projeto')[1] == \
+        '✅ O *_____* foi *APROVADO SIMBOLICAMENTE*'
+    assert '*SIM*: _____ votos' in gerar_mensagem('Infoleg', 'Rejeitado o requerimento de urgência')[1]
 
 def test_aprovado_simbolico_e_nominal():
     assert gerar_mensagem('Infoleg', 'Aprovado o PL 1234/2025', busca)[1] == \

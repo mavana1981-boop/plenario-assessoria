@@ -29,9 +29,12 @@ def _strip_html(t):
     return re.sub(r'\*\*(.*?)\*\*', r'*\1*', t).strip()
 
 
+LACUNA = '_____'  # espaço à vista para completar antes de enviar
+
+
 def _neg(t):
-    """Envolve em *negrito* só se houver texto (evita '**' solto no WhatsApp)."""
-    return f'*{t}*' if t else ''
+    """*negrito*; sem texto, vira lacuna (*_____*)."""
+    return f'*{t or LACUNA}*'
 
 
 # ─── Leitura do aviso ────────────────────────────────────────────────────────
@@ -153,6 +156,7 @@ def classificar(titulo, texto):
 def montar(tipo, item, extras):
     item = item or {}
     projeto = (item.get('projeto') or '').strip()
+    proj_l = projeto or LACUNA
     resumo = (item.get('resumo') or '').strip()
     ori = (item.get('orientacao') or '').strip()
     ori = _strip_html(ori).upper() if ori else 'A DEFINIR'
@@ -161,13 +165,13 @@ def montar(tipo, item, extras):
         ementa = _strip_html(item.get('ementa') or '')
         linhas = ['🔵 Em apreciação:']
         if resumo:
-            linhas.append(f'* *{projeto} — {resumo}*')
+            linhas.append(f'* *{proj_l} — {resumo}*')
         else:
             linhas.append(f'* {_neg(projeto)}')
-        linhas.append(f'*Ementa:* _{ementa}_' if ementa else '*Ementa:* ')
+        linhas.append(f'*Ementa:* _{ementa}_' if ementa else f'*Ementa:* {LACUNA}')
         autor = (item.get('autor') or '').strip()
         relator = (item.get('relator') or '').strip()
-        ar = [f'*Autor:* {autor}' if autor and autor != 'N/D' else '*Autor:* ']
+        ar = [f'*Autor:* {autor}' if autor and autor != 'N/D' else f'*Autor:* {LACUNA}']
         if relator and relator != 'Não atribuído':
             ar.append(f'*Relator:* {relator}')
         linhas.append('\n'.join(ar))
@@ -181,7 +185,7 @@ def montar(tipo, item, extras):
         obj = extras.get('objeto') or ''
         linha_resumo = _neg(resumo or projeto)
         return (f'‼ *ATENÇÃO* ‼\n\n*VOTAÇÃO NOMINAL EM PLENÁRIO AGORA*\n\n'
-                f'{"_" + obj + "_" if obj else ""} - {projeto}\n\n{linha_resumo}\n\n*OPOSIÇÃO ORIENTA: {ori}*')
+                f'{"_" + obj + "_" if obj else LACUNA} - {proj_l}\n\n{linha_resumo}\n\n*OPOSIÇÃO ORIENTA: {ori}*')
 
     if tipo == 'iniciada':
         return '🟢 *INICIADA A ORDEM DO DIA*\n\nA Ordem do Dia foi iniciada no Plenário da Câmara dos Deputados.'
@@ -195,12 +199,12 @@ def montar(tipo, item, extras):
         req = extras.get('req') or ''
         res = extras.get('resultado')
         v = extras.get('votos') or {'sim': '', 'nao': '', 'abs': ''}
-        proj = f'do {_neg(projeto)}' if projeto else 'do '
+        proj = f'do {_neg(projeto)}'
         base = f'O Requerimento de {_neg(req)} {proj}'
         if res == 'aprovado_simbolico':
             return f'✅ {base} foi *APROVADO SIMBOLICAMENTE*'
         linha_abs = f'\n*Abstenção*: {v["abs"]} votos' if v.get('abs') else ''
-        votos = f'\n*SIM*: {v.get("sim", "")} votos\n*NÃO*: {v.get("nao", "")} votos{linha_abs}'
+        votos = f'\n*SIM*: {v.get("sim") or LACUNA} votos\n*NÃO*: {v.get("nao") or LACUNA} votos{linha_abs}'
         if res == 'aprovado_nominal':
             return f'✅ {base} foi *APROVADO*{votos}'
         return f'❌ {base} foi *REJEITADO*{votos}'
@@ -210,7 +214,7 @@ def montar(tipo, item, extras):
         aprovado = tipo == 'aprovado_nominal'
         linha_abs = f'\n*Abstenção*: {v["abs"]} votos' if v.get('abs') else ''
         return (f'{"✅" if aprovado else "❌"} O {_neg(projeto)} foi *{"APROVADO" if aprovado else "REJEITADO"}*'
-                f'\n*SIM*: {v.get("sim", "")} votos\n*NÃO*: {v.get("nao", "")} votos{linha_abs}')
+                f'\n*SIM*: {v.get("sim") or LACUNA} votos\n*NÃO*: {v.get("nao") or LACUNA} votos{linha_abs}')
     return ''
 
 
