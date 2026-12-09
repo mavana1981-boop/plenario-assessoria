@@ -4165,12 +4165,13 @@ def gerar_quadro_dtq():
         sim_label_default = "Aprova / Altera o texto do relator"
         nao_label_default = "Rejeita / Mantém o texto do relator"
     else:
-        regra_sim_nao = """REGRA FUNDAMENTAL para DESTAQUE (em separado, supressivo, etc.):
-- O destaque quer votar um trecho do texto do relator em separado
-- Voto SIM = MANTÉM o texto do relator (aprovado como está)
-- Voto NÃO = ALTERA ou SUPRIME o texto do relator"""
-        sim_label_default = "Mantém o texto do relator"
-        nao_label_default = "Altera / Suprime o texto do relator"
+        regra_sim_nao = """REGRA FUNDAMENTAL para DESTAQUE PARA VOTAÇÃO EM SEPARADO (DVS / supressivo):
+- O destaque sempre propõe RETIRAR do texto o trecho destacado
+- Voto SIM = MANTÉM o trecho no texto (texto do relator)
+- Voto NÃO = RETIRA o trecho do texto
+- Nunca descreva o destaque como proposta de incluir ou aprovar o trecho"""
+        sim_label_default = "Mantém o trecho no texto"
+        nao_label_default = "Retira o trecho do texto"
 
     prompt = f"""Você é um assessor legislativo especializado na Câmara dos Deputados do Brasil.
 
@@ -4213,7 +4214,8 @@ def _regra_sim_nao_dtq(descricao):
     if ('DESTAQUE DE EMENDA' in d or 'DESTAQUE DE PREFER' in d
             or any(p in d for p in ('EMD ', 'SUBEMENDA', 'EMENDA AGLUTINATIVA'))):
         return 'emenda/preferência: SIM = aprova a emenda (altera o texto do relator); NÃO = rejeita (mantém o texto do relator)'
-    return 'destaque em separado/supressivo: SIM = mantém o texto do relator; NÃO = retira/altera o trecho destacado'
+    return ('destaque para votação em separado/supressivo: o destaque propõe RETIRAR o trecho do texto. '
+            'SIM = mantém o trecho no texto; NÃO = retira o trecho do texto. Explique-o como proposta de retirada.')
 
 
 _resumos_dtq_ok = {'ok': False}
@@ -4356,7 +4358,7 @@ def resumir_destaques():
             analise = re.sub(r'\s+', ' ', str(d.get('analise') or '')).strip()
             if not numero or not analise:
                 continue
-            chave = hashlib.sha1(f"v3|{d.get('projeto','')}|{numero}|{analise}".encode()).hexdigest()
+            chave = hashlib.sha1(f"v4|{d.get('projeto','')}|{numero}|{analise}".encode()).hexdigest()
             c.execute('SELECT dados FROM resumos_dtq WHERE chave=?', (chave,))
             row = c.fetchone()
             if row and row[0]:
@@ -5328,6 +5330,11 @@ TEXTO COMPLETO DO DOCUMENTO:
 {texto_truncado if texto_truncado else '(texto não disponível)'}
 
 ---
+REGRA DO DESTAQUE PARA VOTAÇÃO EM SEPARADO (DVS / supressivo): o autor do destaque quer RETIRAR do texto o trecho destacado. Por isso:
+- Voto SIM = MANTÉM o trecho no texto (posição do relator).
+- Voto NÃO = RETIRA o trecho do texto (posição de quem apresentou o destaque).
+Nunca descreva o destaque como proposta de incluir, ampliar ou aprovar o trecho: ele sempre propõe tirá-lo.
+
 INSTRUÇÕES PARA LOCALIZAR O TRECHO:
 
 A descrição do destaque menciona leis, artigos ou dispositivos específicos. Para localizá-los:
@@ -5345,7 +5352,7 @@ A descrição do destaque menciona leis, artigos ou dispositivos específicos. P
 
 Gere a análise em HTML com EXATAMENTE este formato:
 
-<p><strong>Objeto do Destaque:</strong> (descreva em uma frase o que o destaque vota em separado)</p>
+<p><strong>Objeto do Destaque:</strong> (em uma frase: qual trecho o destaque propõe RETIRAR do texto)</p>
 <br>
 <p><strong>Trecho do Texto:</strong></p>
 <blockquote style="border-left:3px solid #1A6B3A; padding-left:10px; color:#333; font-style:italic;">
@@ -5353,8 +5360,12 @@ Gere a análise em HTML com EXATAMENTE este formato:
 </blockquote>
 <br>
 <p><strong>Análise:</strong><br>
-(Explique o que esse trecho propõe e o impacto prático de aprovar ou rejeitar este destaque. Máx 150 palavras.)
+(Explique o que o trecho estabelece e o efeito prático de retirá-lo do texto. Máx 120 palavras.)
 </p>
+<br>
+<p><strong>Voto SIM (mantém o trecho):</strong><br>(efeito prático de manter. Máx 40 palavras.)</p>
+<br>
+<p><strong>Voto NÃO (retira o trecho):</strong><br>(efeito prático de retirar. Máx 40 palavras.)</p>
 
 Não use ### ou ** fora do HTML."""
 
