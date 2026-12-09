@@ -2123,7 +2123,10 @@
       td{border:1px solid #ccc;padding:8px 10px;vertical-align:top}
       tr:nth-child(even){background:#f5f7ff}
       .num{font-weight:bold;color:#2c3e6b;white-space:nowrap}
-      .analise{font-size:11px;color:#444;max-width:400px}
+      .analise{font-size:12px;color:#222;max-width:420px}
+      .analise div{margin-bottom:3px}
+      .analise .sim{color:#1a7a3a}.analise .nao{color:#b03030}
+      .analise .carreg{color:#888;font-style:italic}
       .btn-print{margin-top:16px;padding:8px 20px;background:#1a1a2e;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:13px}
       @media print{.btn-print{display:none}}`;
     pd.head.appendChild(st);
@@ -2147,11 +2150,30 @@
           <td class="num">${d.numero}</td>
           <td>${d.autoria||'—'}</td>
           <td>${d.descricao||'—'}</td>
-          <td class="analise">${d.analise||'—'}</td>`;
+          <td class="analise" data-num="${d.numero}"><span class="carreg">resumindo…</span></td>`;
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
       pd.body.appendChild(tbl);
+      // Resumo enxuto (objeto / SIM / NÃO) — gerado uma vez por análise e guardado no servidor
+      const esc = t => String(t||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+      fetch('/resumir_destaques', {method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({destaques})})
+        .then(r => r.json())
+        .then(j => {
+          const res = (j && j.resumos) || {};
+          pd.querySelectorAll('td.analise').forEach(td => {
+            const v = res[td.dataset.num];
+            const d = destaques.find(x => x.numero === td.dataset.num) || {};
+            td.innerHTML = v
+              ? `<div><b>${esc(v.objeto)}</b></div><div class="sim"><b>SIM:</b> ${esc(v.sim)}</div><div class="nao"><b>NÃO:</b> ${esc(v.nao)}</div>`
+              : esc((d.analise||'').slice(0, 280)) + ((d.analise||'').length > 280 ? '…' : '');
+          });
+        })
+        .catch(() => pd.querySelectorAll('td.analise').forEach(td => {
+          const d = destaques.find(x => x.numero === td.dataset.num) || {};
+          td.textContent = (d.analise||'').slice(0, 280);
+        }));
     }
 
     const btnPr = pd.createElement('button'); btnPr.className = 'btn-print';

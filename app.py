@@ -4208,6 +4208,97 @@ Responda APENAS com o JSON, sem ```json, sem comentários."""
         logger.error(f"gerar_quadro_dtq: todos os provedores falharam: {e}")
         return jsonify({'ok': False, 'error': 'Serviço de IA indisponível. Tente novamente.'}), 500
 
+def _regra_sim_nao_dtq(descricao):
+    d = (descricao or '').upper()
+    if ('DESTAQUE DE EMENDA' in d or 'DESTAQUE DE PREFER' in d
+            or any(p in d for p in ('EMD ', 'SUBEMENDA', 'EMENDA AGLUTINATIVA'))):
+        return 'emenda/preferência: SIM = aprova a emenda (altera o texto do relator); NÃO = rejeita (mantém o texto do relator)'
+    return 'destaque em separado/supressivo: SIM = mantém o texto do relator; NÃO = retira/altera o trecho destacado'
+
+
+_resumos_dtq_ok = {'ok': False}
+
+
+def _tabela_resumos_dtq():
+    if _resumos_dtq_ok['ok']:
+        return
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('CREATE TABLE IF NOT EXISTS resumos_dtq (chave TEXT PRIMARY KEY, dados TEXT)')
+        conn.commit()
+        _resumos_dtq_ok['ok'] = True
+    finally:
+        conn.close()
+
+
+@app.route('/resumir_destaques', methods=['POST'])
+@login_required
+def resumir_destaques():
+    """Resumo enxuto (objeto / SIM / NÃO) de cada destaque já analisado, para a Tabela de Destaques.
+    Gerado uma vez por análise (fica guardado em resumos_dtq) para não gastar tokens de novo."""
+    import hashlib
+    itens = (request.get_json(silent=True) or {}).get('destaques') or []
+    _tabela_resumos_dtq()
+    saida, faltam = {}, []
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        for d in itens[:60]:
+            numero = str(d.get('numero') or '').strip()
+            analise = re.sub(r'\s+', ' ', str(d.get('analise') or '')).strip()
+            if not numero or not analise:
+                continue
+            chave = hashlib.sha1(f"{d.get('projeto','')}|{numero}|{analise}".encode()).hexdigest()
+            c.execute('SELECT dados FROM resumos_dtq WHERE chave=?', (chave,))
+            row = c.fetchone()
+            if row and row[0]:
+                saida[numero] = json.loads(row[0])
+            else:
+                faltam.append((chave, numero, d, analise))
+    finally:
+        conn.close()
+
+    if faltam:
+        blocos = []
+        for _, numero, d, analise in faltam:
+            blocos.append(f"### {numero}\nDescrição: {d.get('descricao','')}\nRegra de voto: {_regra_sim_nao_dtq(d.get('descricao',''))}"
+                          f"\nAnálise: {analise[:2500]}")
+        prompt = ("Você é assessor legislativo da Câmara dos Deputados. Para cada destaque abaixo, escreva um resumo "
+                  "TELEGRÁFICO para uma tabela de plenário. Sem rodeios, sem repetir o nome do projeto, sem 'o destaque visa'.\n"
+                  "- objeto: o que está em jogo, no máximo 15 palavras\n"
+                  "- sim: efeito prático do voto SIM, no máximo 10 palavras\n"
+                  "- nao: efeito prático do voto NÃO, no máximo 10 palavras\n"
+                  "Respeite a regra de voto de cada destaque.\n\n" + "\n\n".join(blocos) +
+                  '\n\nResponda APENAS com JSON: {"<número do DTQ exatamente como acima>": '
+                  '{"objeto": "...", "sim": "...", "nao": "..."}, ...}')
+        try:
+            texto, fonte = ia_chain(prompt, max_tokens=1500, temperatura=0.2, contexto="resumir_destaques")
+            texto = re.sub(r'```(?:json)?|```', '', texto).strip()
+            m = re.search(r'\{.*\}', texto, re.S)
+            dados = json.loads(m.group(0) if m else texto)
+        except Exception as e:
+            logger.warning(f"resumir_destaques: IA falhou: {e}")
+            dados = {}
+        norm = lambda t: re.sub(r'\W', '', str(t)).upper()
+        por_norm = {norm(k): v for k, v in (dados or {}).items() if isinstance(v, dict)}
+        conn = get_conn()
+        try:
+            c = conn.cursor()
+            for chave, numero, _, _ in faltam:
+                v = por_norm.get(norm(numero))
+                if not v:
+                    continue
+                v = {k: str(v.get(k) or '').strip() for k in ('objeto', 'sim', 'nao')}
+                saida[numero] = v
+                c.execute('DELETE FROM resumos_dtq WHERE chave=?', (chave,))
+                c.execute('INSERT INTO resumos_dtq (chave, dados) VALUES (?, ?)', (chave, json.dumps(v, ensure_ascii=False)))
+            conn.commit()
+        finally:
+            conn.close()
+    return jsonify({'ok': True, 'resumos': saida})
+
+
 @app.route('/monitor_status/<int:evento_id>')
 @login_required
 def monitor_status(evento_id):
