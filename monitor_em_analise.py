@@ -5,6 +5,9 @@ com a matéria que está sendo apreciada naquele momento. Este módulo lê essa 
 sessões deliberativas do dia) e, quando aparece uma matéria nova no bloco, publica um aviso na tela
 /avisos (com Web Push) já com a mensagem no modelo "Apresentação" do botão "Mensagens Plenário".
 
+O monitor só fica ligado entre os avisos do Infoleg "Iniciada a Ordem do Dia" e "Encerrada a Ordem do Dia"
+(ou "Encerrada a sessão"); fora disso não abre página nenhuma.
+
 Só o anúncio da matéria: resultados, votações etc. continuam vindo do Infoleg.
 Cada matéria é anunciada uma vez por sessão (o que já foi anunciado fica guardado em app_config,
 para não repetir depois de um deploy/reinício).
@@ -232,10 +235,8 @@ def _eventos_ativos():
 
 
 def _consultar_eventos(agora):
-    if 4 <= agora.hour < 8:
-        return []
     datas = [agora.strftime('%Y-%m-%d')]
-    if agora.hour < 4:   # sessão que atravessou a meia-noite
+    if agora.hour < 6:   # sessão que atravessou a meia-noite
         datas.insert(0, (agora - timedelta(days=1)).strftime('%Y-%m-%d'))
     out = []
     for d in datas:
@@ -250,7 +251,41 @@ def _consultar_eventos(agora):
     return list(dict.fromkeys(out))
 
 
+# Janela de monitoramento: do aviso "Iniciada a Ordem do Dia" do Infoleg até "Encerrada a Ordem do Dia"
+# (ou "Encerrada a sessão"). Uma Ordem do Dia aberta há mais de 16 h sem encerramento é ignorada,
+# para o monitor não ficar ligado se o aviso de encerramento não chegar.
+JANELA_MAX_H = 16
+_estado_ordem = {'aberta': False, 'desde': ''}
+
+
+def ordem_do_dia_aberta():
+    limite = (datetime.now(_BRT) - timedelta(hours=JANELA_MAX_H)).strftime('%Y-%m-%d %H:%M:%S')
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute("SELECT tipo_msg, recebido_em FROM infoleg_avisos "
+                  "WHERE tipo_msg IN ('iniciada', 'encerrada_ordem', 'encerrada_sessao') AND recebido_em >= ? "
+                  "ORDER BY id DESC LIMIT 1", (limite,))
+        r = c.fetchone()
+    finally:
+        conn.close()
+    aberta = bool(r and r[0] == 'iniciada')
+    if aberta != _estado_ordem['aberta']:
+        logger.info(f'[em-analise] Ordem do Dia {"aberta" if aberta else "fechada"} — monitor '
+                    f'{"ligado" if aberta else "desligado"}')
+        if aberta:
+            _cache_eventos['t'] = 0   # relê a lista de sessões na hora
+    _estado_ordem.update(aberta=aberta, desde=(r[1] if aberta else ''))
+    return aberta
+
+
 def verificar_uma_vez():
+    try:
+        if not ordem_do_dia_aberta():
+            return
+    except Exception as e:
+        logger.warning(f'[em-analise] não consegui ler a situação da Ordem do Dia: {e}')
+        return
     for ev_id in _eventos_ativos():
         try:
             itens = ler_evento(ev_id)
@@ -286,7 +321,8 @@ def _laco():
 
 
 def estado():
-    return dict(_ultimo_estado)
+    return {'ordem_do_dia_aberta': _estado_ordem['aberta'], 'aberta_desde': _estado_ordem['desde'],
+            'leituras': dict(_ultimo_estado)}
 
 
 def iniciar(fetch_eventos, get_conn, use_postgres):
