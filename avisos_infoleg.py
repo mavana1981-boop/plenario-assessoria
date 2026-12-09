@@ -281,6 +281,28 @@ def gerar_mensagem_aviso(titulo, texto, recebido_em=None):
         return None, ''
 
 
+TITULO_EM_ANALISE = 'Em análise no Plenário'
+
+
+def _mensagem_para(titulo, texto, recebido_em):
+    """Avisos do monitor de "Propostas em análise" são sempre Apresentação; os demais vêm do texto."""
+    if titulo == TITULO_EM_ANALISE:
+        try:
+            from mensagem_aviso import extrair_proposicoes, montar
+            props = extrair_proposicoes(texto)
+            if props:
+                sigla, num, ano = props[0]
+                item = _buscador((recebido_em or '')[:10] or _agora().strftime('%Y-%m-%d'))(sigla, num, ano, None) or {}
+                item = dict(item)
+                item['projeto'] = f'{sigla} {num}/{ano}'
+                if not item.get('ementa') and ' — ' in (texto or ''):
+                    item['ementa'] = texto.split(' — ', 1)[1]
+                return 'apresentacao', montar('apresentacao', item, {})
+        except Exception as e:
+            logger.warning(f'[avisos] mensagem de em-análise: {e}')
+    return gerar_mensagem_aviso(titulo, texto, recebido_em)
+
+
 def _gravar_mensagem(aviso_id, tipo, mensagem):
     conn = _get_conn()
     c = conn.cursor()
@@ -313,7 +335,7 @@ def _preencher_antigos():
         finally:
             conn.close()
         for aid, rec, tit, txt in rows:
-            tipo, msg = gerar_mensagem_aviso(tit, txt, rec)
+            tipo, msg = _mensagem_para(tit, txt, rec)
             _gravar_mensagem(aid, tipo, msg)
         if rows:
             logger.info(f'[avisos] mensagens geradas para {len(rows)} avisos antigos')
@@ -350,12 +372,18 @@ def _ler_campos():
     return titulo.strip()[:300], texto.strip()[:4000]
 
 
-def registrar_aviso(titulo, texto):
-    """Grava o aviso (ignorando repetição do mesmo texto em 2 min) e dispara o push. Retorna id ou None."""
+def registrar_aviso(titulo, texto, mensagem_pronta=None):
+    """Grava o aviso (ignorando repetição do mesmo texto em 2 min) e dispara o push. Retorna id ou None.
+
+    `mensagem_pronta` = (tipo, mensagem) quando quem chama já montou a mensagem (ex.: monitor de
+    "Propostas em análise"); senão ela é gerada a partir do texto do aviso."""
     global _ultimo_id
     h = hashlib.sha1(f'{titulo}\n{texto}'.encode()).hexdigest()
     agora = _agora()
-    tipo_msg, mensagem = gerar_mensagem_aviso(titulo, texto, agora.strftime('%Y-%m-%d'))
+    if mensagem_pronta:
+        tipo_msg, mensagem = mensagem_pronta
+    else:
+        tipo_msg, mensagem = gerar_mensagem_aviso(titulo, texto, agora.strftime('%Y-%m-%d'))
     limite = (agora - timedelta(minutes=2)).strftime('%Y-%m-%d %H:%M:%S')
     with _lock:
         conn = _get_conn()
@@ -458,10 +486,28 @@ def regerar_mensagem(aviso_id):
         conn.close()
     if not row:
         return jsonify({'ok': False, 'erro': 'aviso não encontrado'}), 404
-    tipo, msg = gerar_mensagem_aviso(row[1], row[2], row[0])
+    tipo, msg = _mensagem_para(row[1], row[2], row[0])
     _gravar_mensagem(aviso_id, tipo, msg)
     from mensagem_aviso import ROTULOS
     return jsonify({'ok': True, 'mensagem': msg, 'tipo_msg': ROTULOS.get(tipo or '', '')})
+
+
+@avisos_bp.route('/api/avisos/em-analise')
+@login_required
+def diagnostico_em_analise():
+    """Diagnóstico do monitor de "Propostas em análise". ?evento=ID lê a página do evento agora."""
+    import monitor_em_analise as mon
+    ev = request.args.get('evento')
+    out = {'ultimas_leituras': mon.estado()}
+    if ev:
+        try:
+            itens = mon.ler_evento(ev)
+            out['evento'] = ev
+            out['em_analise'] = itens
+            out['mensagens'] = [mon.montar_mensagem(ev, it) for it in itens]
+        except Exception as e:
+            out['erro'] = str(e)
+    return jsonify(out)
 
 
 # ─── Inscrição de aparelhos para Web Push ────────────────────────────────────

@@ -3494,6 +3494,10 @@ app.register_blueprint(exportar_bp)
 from avisos_infoleg import init_avisos
 init_avisos(app, get_conn, USE_POSTGRES)
 
+# Anúncio automático da matéria que aparece em "Propostas em análise" na página do evento
+import monitor_em_analise
+monitor_em_analise.iniciar(fetch_eventos_por_data, get_conn, USE_POSTGRES)
+
 
 # ─── Aviso de solicitações do Painel da Câmara ──────────────────────────────
 # O Painel da Câmara (painel-camara) expõe /api/tarefas protegido por uma chave compartilhada. Este app consulta
