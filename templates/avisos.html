@@ -68,17 +68,20 @@
   </details>
   {% endif %}
 
+  {% if pode_wa %}
   <div id="wa-painel" class="bg-white border rounded p-2 mb-3 small d-flex align-items-center gap-2 flex-wrap" hidden>
     <span><i class="fab fa-whatsapp me-1" style="color:#25D366"></i><b>Envio automático aos grupos:</b></span>
     <span id="wa-estado" class="text-muted">…</span>
-    {% if eh_admin %}<button id="wa-toggle" class="btn btn-sm btn-outline-secondary ms-auto"></button>{% endif %}
-    {% if eh_admin %}
+    <button id="wa-toggle" class="btn btn-sm btn-outline-secondary ms-auto"></button>
+    
     <div id="wa-conectar" class="w-100 mt-2" hidden>
       <p class="mb-1">Para conectar: no celular do número que vai enviar, abra o WhatsApp → <b>Aparelhos conectados</b> → <b>Conectar um aparelho</b> e leia o QR code abaixo (ele se renova sozinho).</p>
       <img id="wa-qr" alt="QR code do WhatsApp" style="width:260px;height:260px;border:1px solid #ddd;border-radius:8px">
     </div>
-    {% endif %}
+    
   </div>
+
+  {% endif %}
 
   <div id="lista"><p class="text-muted" id="vazio">Carregando…</p></div>
 </div>
@@ -110,6 +113,7 @@
   atualizaBtnSom();
 
   // ── Situação do envio ao WhatsApp ──
+  const PODE_WA = {{ 'true' if pode_wa else 'false' }};
   let waCfg = {configurado:false};
   function textoEnvio(a){
     if (a.envio_wa) return a.envio_wa;
@@ -128,7 +132,7 @@
     el.innerHTML = t ? '<i class="fab fa-whatsapp me-1"></i>' + esc(t) : '';
   }
   async function atualizaEnvios(){
-    if (!waCfg.configurado) return;
+    if (!PODE_WA || !waCfg.configurado) return;
     // acompanha os avisos recentes cujo envio ainda não terminou
     const pend = [...lista.querySelectorAll('.msg[data-id]')].slice(0, 15)
       .filter(b => { const t = b.querySelector('.wa-st')?.textContent || ''; return !t || /enviando/.test(t); });
@@ -140,6 +144,7 @@
   }
   setInterval(atualizaEnvios, 4000);
   async function carregaWa(){
+    if (!PODE_WA) return;
     try {
       waCfg = await (await fetch('/api/whatsapp/status', {cache:'no-store'})).json();
     } catch(e){ return; }
@@ -181,10 +186,10 @@
       <button class="btn btn-link btn-sm p-0 ms-2 refazer">refazer</button></div>`;
     return `<div class="msg" data-id="${a.id}">
       <div class="cab"><span><i class="fab fa-whatsapp me-1"></i>Mensagem${a.tipo_msg ? ' — ' + esc(a.tipo_msg) : ''}</span>
-        <span><button class="btn btn-success btn-sm py-0 enviar-wa" title="Enviar agora aos grupos do WhatsApp"><i class="fab fa-whatsapp me-1"></i>Enviar aos grupos</button>
+        <span>${PODE_WA ? `<button class="btn btn-success btn-sm py-0 enviar-wa" title="Enviar agora aos grupos do WhatsApp"><i class="fab fa-whatsapp me-1"></i>Enviar aos grupos</button>` : ''}
         <button class="btn btn-outline-success btn-sm py-0 copiar"><i class="fas fa-copy me-1"></i>Copiar</button>
         <button class="btn btn-outline-secondary btn-sm py-0 refazer" title="Gerar de novo com a pauta e a orientação atuais"><i class="fas fa-rotate"></i></button></span></div>
-      <pre>${esc(a.mensagem)}</pre>${linhaEnvio(a)}</div>`;
+      <pre>${esc(a.mensagem)}</pre>${PODE_WA ? linhaEnvio(a) : ''}</div>`;
   }
   lista.addEventListener('click', async ev => {
     const box = ev.target.closest('.msg'); if (!box) return;

@@ -452,6 +452,9 @@ def listar_avisos():
         avisos = [{'id': r[0], 'recebido_em': r[1], 'titulo': r[2] or '', 'texto': r[3] or '',
                    'mensagem': r[4] or '', 'tipo_msg': ROTULOS.get(r[5] or '', ''), 'envio_wa': r[6] or ''}
                   for r in c.fetchall()]
+        if not pode_whatsapp():
+            for a in avisos:
+                a.pop('envio_wa', None)
     finally:
         conn.close()
     return jsonify({'ultimo_id': _ultimo_id, 'avisos': avisos})
@@ -465,7 +468,7 @@ def tela_avisos():
     if eh_admin:
         base = request.url_root.rstrip('/').replace('http://', 'https://')
         webhook = f'{base}/api/infoleg-aviso?chave={chave_webhook()}'
-    return render_template('avisos.html', eh_admin=eh_admin, webhook=webhook)
+    return render_template('avisos.html', eh_admin=eh_admin, webhook=webhook, pode_wa=pode_whatsapp())
 
 
 @avisos_bp.route('/api/avisos/teste', methods=['POST'])
@@ -520,14 +523,22 @@ def _eh_admin():
     return (current_user.role or '').lower() == 'admin'
 
 
+def pode_whatsapp():
+    """Só os usuários de WA_USUARIOS (padrão: marcelo.uvara) veem e mexem no envio aos grupos."""
+    permitidos = {u.strip().lower() for u in (os.environ.get('WA_USUARIOS') or 'marcelo.uvara').split(',') if u.strip()}
+    return (getattr(current_user, 'username', '') or '').strip().lower() in permitidos
+
+
 @avisos_bp.route('/api/whatsapp/status')
 @login_required
 def whatsapp_status():
+    if not pode_whatsapp():
+        return jsonify({'ok': False, 'configurado': False}), 403
     import whatsapp_envio as wa
     out = {'configurado': wa.configurado(), 'ativo': wa.ativo()}
     if wa.configurado():
         out['sessao'] = wa.status_sessao()
-        if request.args.get('grupos') and _eh_admin():
+        if request.args.get('grupos'):
             try:
                 wa.resolver_grupos(forcar=True)
                 out['destinos'] = wa._grupos_cache['nomes']
@@ -543,6 +554,8 @@ def whatsapp_status():
 @avisos_bp.route('/api/avisos/envio-wa')
 @login_required
 def status_envio_wa():
+    if not pode_whatsapp():
+        return jsonify({'ok': False, 'configurado': False}), 403
     ids = [int(x) for x in (request.args.get('ids') or '').split(',') if x.strip().isdigit()][:50]
     if not ids:
         return jsonify({})
@@ -558,8 +571,8 @@ def status_envio_wa():
 @avisos_bp.route('/api/whatsapp/conectar', methods=['POST'])
 @login_required
 def whatsapp_conectar():
-    if not _eh_admin():
-        return jsonify({'ok': False}), 403
+    if not pode_whatsapp():
+        return jsonify({'ok': False, 'configurado': False}), 403
     import whatsapp_envio as wa
     return jsonify({'ok': True, 'sessao': wa.garantir_sessao()})
 
@@ -567,8 +580,8 @@ def whatsapp_conectar():
 @avisos_bp.route('/api/whatsapp/qr.png')
 @login_required
 def whatsapp_qr():
-    if not _eh_admin():
-        return '', 403
+    if not pode_whatsapp():
+        return jsonify({'ok': False, 'configurado': False}), 403
     import whatsapp_envio as wa
     from flask import Response
     try:
@@ -580,8 +593,8 @@ def whatsapp_qr():
 @avisos_bp.route('/api/whatsapp/ativo', methods=['POST'])
 @login_required
 def whatsapp_ativo():
-    if not _eh_admin():
-        return jsonify({'ok': False}), 403
+    if not pode_whatsapp():
+        return jsonify({'ok': False, 'configurado': False}), 403
     import whatsapp_envio as wa
     lig = bool((request.get_json(silent=True) or {}).get('ativo'))
     wa.definir_ativo(lig)
@@ -591,6 +604,8 @@ def whatsapp_ativo():
 @avisos_bp.route('/api/avisos/<int:aviso_id>/enviar-wa', methods=['POST'])
 @login_required
 def enviar_wa_manual(aviso_id):
+    if not pode_whatsapp():
+        return jsonify({'ok': False, 'configurado': False}), 403
     """Envia a mensagem de um aviso aos grupos agora (ex.: depois de completar com o 'refazer')."""
     import whatsapp_envio as wa
     if not wa.configurado():
