@@ -5,7 +5,7 @@ Variáveis no Railway (serviço do app):
 - WAHA_API_KEY  a mesma chave do serviço waha
 - WAHA_SESSION  sessão do WAHA (padrão: default)
 - WAHA_GRUPOS   nomes (ou IDs ...@g.us) dos grupos, separados por ";".
-                Padrão: "Comunidade da Oposição;Oposição CD SF no Congresso Nacional".
+                Padrão: "Comunidade da Oposição;Oposição CD SF Congresso Nacional.".
                 Para comunidade, a mensagem vai para o grupo de avisos dela.
 
 Regras:
@@ -31,7 +31,7 @@ _enviadas = {}          # hash da mensagem -> horário do envio
 _grupos_cache = {'t': 0, 'ids': [], 'nomes': []}
 JANELA_REPETICAO_S = 30 * 60
 LACUNA = '_____'
-GRUPOS_PADRAO = 'Comunidade da Oposição;Oposição CD SF no Congresso Nacional'
+GRUPOS_PADRAO = 'Comunidade da Oposição;Oposição CD SF Congresso Nacional.'
 
 
 def _url():
@@ -150,6 +150,9 @@ def listar_grupos():
     return [g for g in out if g['id']]
 
 
+_VAZIAS = {'a', 'o', 'as', 'os', 'da', 'de', 'do', 'das', 'dos', 'na', 'no', 'nas', 'nos', 'e'}
+
+
 def resolver_grupos(forcar=False):
     """IDs dos grupos de destino (cache de 30 min)."""
     if not forcar and _grupos_cache['ids'] and time.time() - _grupos_cache['t'] < 1800:
@@ -164,7 +167,11 @@ def resolver_grupos(forcar=False):
         if grupos is None:
             grupos = listar_grupos()
         n = _norm(alvo)
-        cand = [g for g in grupos if _norm(g['nome']) == n] or [g for g in grupos if n and n in _norm(g['nome'])]
+        palavras = {w for w in n.split() if w not in _VAZIAS}
+        cand = ([g for g in grupos if _norm(g['nome']) == n]
+                or [g for g in grupos if n and n in _norm(g['nome'])]
+                # tolera "no"/"da"/pontuação a mais ou a menos no nome
+                or [g for g in grupos if palavras and {w for w in _norm(g['nome']).split() if w not in _VAZIAS} == palavras])
         if not cand:
             logger.warning(f'[whatsapp] grupo não encontrado: {alvo!r}')
             continue

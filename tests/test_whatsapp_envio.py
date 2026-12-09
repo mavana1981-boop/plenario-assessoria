@@ -5,7 +5,8 @@ import whatsapp_envio as wa
 GRUPOS = [
     {'JID': '1@g.us', 'Name': 'Comunidade da Oposição', 'IsParent': True},
     {'JID': '2@g.us', 'Name': 'Comunidade da Oposição', 'IsDefaultSubGroup': True, 'LinkedParentJID': '1@g.us'},
-    {'JID': '3@g.us', 'Name': 'OPOSIÇÃO CD SF no Congresso Nacional 🇧🇷'},
+    {'JID': '3@g.us', 'Name': 'Oposição CD SF Congresso Nacional.'},
+    {'JID': '5@g.us', 'Name': 'Assessoria Oposição CD'},
     {'id': {'_serialized': '4@g.us'}, 'subject': 'Família'},
 ]
 
