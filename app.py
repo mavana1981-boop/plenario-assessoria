@@ -4232,6 +4232,85 @@ def _tabela_resumos_dtq():
         conn.close()
 
 
+_edicoes_dtq_ok = {'ok': False}
+_CAMPOS_EDICAO_DTQ = ('autoria', 'descricao', 'objeto_txt', 'explicacao', 'sim', 'nao')
+
+
+def _tabela_edicoes_dtq():
+    if _edicoes_dtq_ok['ok']:
+        return
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('''CREATE TABLE IF NOT EXISTS edicoes_dtq (
+            projeto TEXT, numero TEXT, dados TEXT, salvo_por TEXT, salvo_em TEXT,
+            PRIMARY KEY (projeto, numero))''')
+        conn.commit()
+        _edicoes_dtq_ok['ok'] = True
+    finally:
+        conn.close()
+
+
+def _chave_proj_dtq(projeto):
+    return ' '.join(str(projeto or '').split()).upper()
+
+
+def _ler_edicoes_dtq(projetos):
+    _tabela_edicoes_dtq()
+    out = {}
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        for proj in projetos:
+            c.execute('SELECT numero, dados FROM edicoes_dtq WHERE projeto=?', (_chave_proj_dtq(proj),))
+            for num, dados in c.fetchall():
+                try:
+                    out[num] = json.loads(dados or '{}')
+                except Exception:
+                    pass
+    finally:
+        conn.close()
+    return out
+
+
+def _apagar_edicoes_dtq(projeto, numero):
+    _tabela_edicoes_dtq()
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('DELETE FROM edicoes_dtq WHERE projeto=? AND numero=?', (_chave_proj_dtq(projeto), _chave_dtq(numero)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+@app.route('/salvar_edicao_dtq', methods=['POST'])
+@login_required
+def salvar_edicao_dtq():
+    """Edição manual de uma célula da Tabela de Destaques (vale até o DTQ ser reanalisado)."""
+    d = request.get_json(silent=True) or {}
+    campo = d.get('campo')
+    if campo not in _CAMPOS_EDICAO_DTQ or not d.get('numero'):
+        return jsonify({'ok': False, 'erro': 'campo inválido'}), 400
+    proj, num = _chave_proj_dtq(d.get('projeto')), _chave_dtq(d['numero'])
+    _tabela_edicoes_dtq()
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('SELECT dados FROM edicoes_dtq WHERE projeto=? AND numero=?', (proj, num))
+        row = c.fetchone()
+        dados = json.loads(row[0]) if row and row[0] else {}
+        dados[campo] = str(d.get('valor') or '')[:5000]
+        c.execute('DELETE FROM edicoes_dtq WHERE projeto=? AND numero=?', (proj, num))
+        c.execute('INSERT INTO edicoes_dtq (projeto, numero, dados, salvo_por, salvo_em) VALUES (?,?,?,?,?)',
+                  (proj, num, json.dumps(dados, ensure_ascii=False), getattr(current_user, 'username', ''),
+                   now_brasilia().strftime('%Y-%m-%d %H:%M')))
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({'ok': True})
+
+
 def _ler_resumos_dtq(texto):
     """Lê a resposta em blocos '### DTQ n / OBJETO: / SIM: / NAO:' (aceita também JSON, se a IA insistir)."""
     texto = re.sub(r'```\w*', '', texto or '')
@@ -4330,7 +4409,16 @@ def resumir_destaques():
             conn.commit()
         finally:
             conn.close()
-    return jsonify({'ok': True, 'resumos': saida})
+    edicoes = {}
+    try:
+        por_chave = _ler_edicoes_dtq({d.get('projeto', '') for d in itens})
+        for d in itens:
+            e = por_chave.get(_chave_dtq(d.get('numero')))
+            if e:
+                edicoes[str(d.get('numero') or '').strip()] = e
+    except Exception as e:
+        logger.warning(f"resumir_destaques: edições não lidas: {e}")
+    return jsonify({'ok': True, 'resumos': saida, 'edicoes': edicoes})
 
 
 @app.route('/monitor_status/<int:evento_id>')
@@ -5021,6 +5109,7 @@ def analisar_destaque():
                 conn.commit()
             finally:
                 conn.close()
+            _apagar_edicoes_dtq(data.get('projeto', ''), data['numero'])   # nova análise substitui as edições
     except Exception as e:
         logger.warning(f"analisar_destaque: não salvou a análise: {e}")
     return resp

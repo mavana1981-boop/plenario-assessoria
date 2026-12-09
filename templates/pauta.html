@@ -2147,6 +2147,11 @@
       .analise div{margin-bottom:3px}
       .analise .sim{color:#1a7a3a}.analise .nao{color:#b03030}
       .analise .carreg{color:#888;font-style:italic}
+      .ed{outline:none;border-radius:3px;display:inline-block;min-width:20px;white-space:pre-wrap}
+      .ed:hover{background:#fff8d6}.ed:focus{background:#fff3b0;box-shadow:0 0 0 2px #f0c040}
+      .ed.editado{border-bottom:1px dashed #c9a400}
+      .status-ed{font-size:12px;color:#555;margin:-6px 0 10px}
+      @media print{.status-ed{display:none}.ed.editado{border:none}}
       .btn-print{margin-top:16px;padding:8px 20px;background:#1a1a2e;color:#fff;border:none;border-radius:4px;cursor:pointer;font-size:13px}
       @media print{.btn-print{display:none}}`;
     pd.head.appendChild(st);
@@ -2164,37 +2169,85 @@
       thead.innerHTML = '<tr><th>#</th><th>Número</th><th>Autoria</th><th>Descrição</th><th>Objeto do DTQ</th><th>Análise resumida</th></tr>';
       tbl.appendChild(thead);
       const tbody = pd.createElement('tbody');
+      const esc = t => String(t||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+      // Células editáveis: data-campo diz o que é; as edições ficam salvas no servidor (por projeto + DTQ)
+      const ed = (campo, valor) => `<span class="ed" contenteditable="true" data-campo="${campo}">${esc(valor)}</span>`;
       destaques.forEach((d, i) => {
         const tr = pd.createElement('tr');
+        tr.dataset.num = d.numero; tr.dataset.projeto = d.projeto || projetoFiltro || '';
+        const obj = d.objeto ? (d.objeto.length > 1200 ? d.objeto.slice(0, 1200) + '…' : d.objeto) : '—';
         tr.innerHTML = `<td>${i+1}</td>
-          <td class="num">${d.numero}</td>
-          <td>${d.autoria||'—'}</td>
-          <td>${d.descricao||'—'}</td>
-          <td class="objeto">${d.objeto ? (d.objeto.length > 1200 ? d.objeto.slice(0, 1200) + '…' : d.objeto).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])) : '—'}</td>
-          <td class="analise" data-num="${d.numero}"><span class="carreg">resumindo…</span></td>`;
+          <td class="num">${esc(d.numero)}</td>
+          <td>${ed('autoria', d.autoria || '—')}</td>
+          <td>${ed('descricao', d.descricao || '—')}</td>
+          <td class="objeto">${ed('objeto_txt', obj)}</td>
+          <td class="analise" data-num="${esc(d.numero)}"><span class="carreg">resumindo…</span></td>`;
         tbody.appendChild(tr);
       });
       tbl.appendChild(tbody);
       pd.body.appendChild(tbl);
-      // Resumo enxuto (objeto / SIM / NÃO) — gerado uma vez por análise e guardado no servidor
-      const esc = t => String(t||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+      const status = pd.createElement('div'); status.className = 'status-ed';
+      status.textContent = '✏️ Clique em qualquer texto da tabela para editar — as alterações ficam salvas.';
+      pd.body.insertBefore(status, tbl);
+
+      const montaAnalise = (td, v) => {
+        td.innerHTML = `<div>${ed('explicacao', v.objeto || '')}</div>`
+          + `<div class="sim"><b>SIM:</b> ${ed('sim', v.sim || '')}</div>`
+          + `<div class="nao"><b>NÃO:</b> ${ed('nao', v.nao || '')}</div>`;
+      };
+      const aplicaEdicoes = (edicoes) => {
+        pd.querySelectorAll('tbody tr').forEach(tr => {
+          const e = edicoes[tr.dataset.num]; if (!e) return;
+          tr.querySelectorAll('.ed').forEach(sp => {
+            if (e[sp.dataset.campo] !== undefined) { sp.textContent = e[sp.dataset.campo]; sp.classList.add('editado'); }
+          });
+        });
+      };
+      destaques.forEach(d => { d.projeto = d.projeto || projetoFiltro || ''; });
       fetch('/resumir_destaques', {method:'POST', headers:{'Content-Type':'application/json'},
             body: JSON.stringify({destaques})})
         .then(r => r.json())
         .then(j => {
           const res = (j && j.resumos) || {};
+          const edicoes = (j && j.edicoes) || {};
           pd.querySelectorAll('td.analise').forEach(td => {
             const v = res[td.dataset.num];
             const d = destaques.find(x => x.numero === td.dataset.num) || {};
-            td.innerHTML = v
-              ? `<div>${esc(v.objeto)}</div><div class="sim"><b>SIM:</b> ${esc(v.sim)}</div><div class="nao"><b>NÃO:</b> ${esc(v.nao)}</div>`
-              : '<div class="carreg">Resumo indisponível agora — feche e abra a tabela de novo.</div>' + esc((d.analise||'').slice(0, 280)) + ((d.analise||'').length > 280 ? '…' : '');
+            const e = edicoes[td.dataset.num] || {};
+            if (v || e.explicacao !== undefined || e.sim !== undefined || e.nao !== undefined) {
+              montaAnalise(td, v || {});
+            } else {
+              td.innerHTML = '<div class="carreg">Resumo indisponível agora — feche e abra a tabela de novo.</div>'
+                + `<div>${ed('explicacao', (d.analise||'').slice(0, 280) + ((d.analise||'').length > 280 ? '…' : ''))}</div>`
+                + `<div class="sim"><b>SIM:</b> ${ed('sim', '')}</div><div class="nao"><b>NÃO:</b> ${ed('nao', '')}</div>`;
+            }
           });
+          aplicaEdicoes(edicoes);
         })
         .catch(() => pd.querySelectorAll('td.analise').forEach(td => {
           const d = destaques.find(x => x.numero === td.dataset.num) || {};
-          td.textContent = (d.analise||'').slice(0, 280);
+          montaAnalise(td, {objeto: (d.analise||'').slice(0, 280)});
         }));
+
+      // Salva a edição quando o usuário sai do campo
+      const originais = new WeakMap();
+      pd.addEventListener('focusin', ev => { if (ev.target.classList?.contains('ed')) originais.set(ev.target, ev.target.innerText); });
+      pd.addEventListener('focusout', async ev => {
+        const sp = ev.target; if (!sp.classList?.contains('ed')) return;
+        const valor = sp.innerText.trim();
+        if (originais.get(sp) === sp.innerText) return;
+        const tr = sp.closest('tr');
+        status.textContent = '💾 Salvando…';
+        try {
+          const r = await fetch('/salvar_edicao_dtq', {method:'POST', headers:{'Content-Type':'application/json'},
+            body: JSON.stringify({projeto: tr.dataset.projeto, numero: tr.dataset.num, campo: sp.dataset.campo, valor})});
+          const j = await r.json();
+          if (!j.ok) throw new Error(j.erro || 'falhou');
+          sp.classList.add('editado');
+          status.textContent = '✅ Alteração salva.';
+        } catch(e) { status.textContent = '⚠️ Não foi possível salvar: ' + e.message; }
+      });
     }
 
     const btnPr = pd.createElement('button'); btnPr.className = 'btn-print';
