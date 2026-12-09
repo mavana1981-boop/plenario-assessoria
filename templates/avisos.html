@@ -161,8 +161,9 @@
       if (!boxQr.hidden) {
         const img = document.getElementById('wa-qr');
         img.src = '/api/whatsapp/qr.png?t=' + Date.now();
-        clearTimeout(carregaWa.tq); carregaWa.tq = setTimeout(carregaWa, 15000);
       }
+      clearTimeout(carregaWa.tq);
+      if (!conectado) carregaWa.tq = setTimeout(carregaWa, boxQr.hidden ? 5000 : 15000);
     }
     const t = document.getElementById('wa-toggle');
     if (t) {
