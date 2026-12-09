@@ -4277,7 +4277,7 @@ def resumir_destaques():
             analise = re.sub(r'\s+', ' ', str(d.get('analise') or '')).strip()
             if not numero or not analise:
                 continue
-            chave = hashlib.sha1(f"v2|{d.get('projeto','')}|{numero}|{analise}".encode()).hexdigest()
+            chave = hashlib.sha1(f"v3|{d.get('projeto','')}|{numero}|{analise}".encode()).hexdigest()
             c.execute('SELECT dados FROM resumos_dtq WHERE chave=?', (chave,))
             row = c.fetchone()
             if row and row[0]:
@@ -4293,10 +4293,12 @@ def resumir_destaques():
             blocos.append(f"### {numero}\nDescrição: {d.get('descricao','')}\nRegra de voto: {_regra_sim_nao_dtq(d.get('descricao',''))}"
                           f"\nAnálise: {analise[:2500]}")
         prompt = ("Você é assessor legislativo da Câmara dos Deputados. Para cada destaque abaixo, escreva um resumo "
-                  "para uma tabela de plenário, que um deputado entenda em 15 segundos. Linguagem direta e concreta, "
+                  "para uma tabela de plenário. Linguagem simples, direta e concreta, "
                   "sem jargão desnecessário, sem repetir o nome do projeto, sem 'o destaque visa'.\n"
-                  "- objeto: explique o que está sendo proposto e o que muda na prática em relação ao texto do relator "
-                  "(quem é afetado, qual regra/valor/prazo muda). 2 frases, de 25 a 45 palavras no total\n"
+                  "- objeto: texto DIDÁTICO explicando o destaque para quem não é especialista: qual é a discussão, "
+                  "por que ela importa e o que muda na prática em relação ao texto do relator (quem é afetado, qual "
+                  "regra/valor/prazo). NÃO copie nem repita o texto da emenda/trecho destacado (ele já aparece em outra "
+                  "coluna) — explique-o. De 40 a 70 palavras\n"
                   "- sim: consequência concreta do voto SIM, de 10 a 20 palavras\n"
                   "- nao: consequência concreta do voto NÃO, de 10 a 20 palavras\n"
                   "Respeite a regra de voto de cada destaque.\n\n" + "\n\n".join(blocos) +
