@@ -1330,8 +1330,8 @@
                 <td>${d.descricao}</td>
                 <td>${d.tipo_destaque}</td>
                 <td>${badge}</td>
-                <td>
-                  <button class="btn btn-outline-primary btn-sm"
+                <td class="text-nowrap">
+                  <button class="btn btn-outline-primary btn-sm btn-analisar-dtq" title="Analisar DTQ"
                     onclick="analisarDestaque(this)"
                     data-id-principal="${idProp}"
                     data-descricao="${d.descricao.replace(/"/g,"'")}"
@@ -1350,6 +1350,7 @@
                 </td>
               </tr>`;
             });
+            carregarDtqSalvos(idProp, tbody);
           } else {
             if (semMsg) semMsg.style.display = 'block';
           }
@@ -2076,7 +2077,7 @@
     // para localizar o botão de origem, em vez de closest('tr').
     const destaques = [];
     document.querySelectorAll('[id^="analise-destaque-"]').forEach(box => {
-      if (box.style.display === 'none' || !box.innerHTML.trim()) return;
+      if ((box.style.display === 'none' && box.dataset.salvo !== '1') || !box.innerHTML.trim()) return;
 
       const trAnalise = box.closest('tr');
       const trBotao    = trAnalise ? trAnalise.previousElementSibling : null;
@@ -2091,7 +2092,7 @@
       // criado separadamente do botão "Criar Quadro do DTQ" em todos os fluxos
       // de analisarDestaque/_executarAnaliseDestaque.
       const innerDiv = box.querySelector('.analise-texto') || box.querySelector('div');
-      const analise  = (innerDiv ? innerDiv.innerText : box.innerText).trim();
+      const analise  = ((innerDiv ? (innerDiv.innerText || innerDiv.textContent) : (box.innerText || box.textContent)) || '').trim();
 
       if (numero && analise) destaques.push({ numero, descricao, autoria, projeto, analise });
     });
@@ -2363,6 +2364,65 @@
       loading.textContent = 'Erro: ' + e.message; loading.style.color = 'red';
     }
   }
+
+  // ── Análises de DTQ salvas: consulta sem gastar IA; "Reanalisar" refaz ──
+  function _escDtq(t){ return String(t||'').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+  function _fmtSalvoEm(t){ const m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}:\d{2})/.exec(t||''); return m ? `${m[3]}/${m[2]}/${m[1]} ${m[4]}` : (t||''); }
+  async function carregarDtqSalvos(idProp, tbody){
+    let salvos = {};
+    try { salvos = (await (await fetch('/destaques_salvos/' + idProp)).json()).analises || {}; } catch(e){ return; }
+    tbody.querySelectorAll('.btn-analisar-dtq').forEach(btn => {
+      const chave = (btn.dataset.numero || '').replace(/\s+/g, ' ').trim().toUpperCase();
+      const a = salvos[chave];
+      if (!a || !a.resumo) return;
+      const trAn = btn.closest('tr')?.nextElementSibling;
+      const box = trAn ? trAn.querySelector('[id^="analise-destaque-"]') : null;
+      if (!box) return;
+      _montarBoxDtqSalvo(box, btn, a);
+      // Robô vira "Reanalisar"; botão novo para consultar a análise salva
+      btn.title = 'Reanalisar DTQ';
+      btn.innerHTML = '<i class="fas fa-rotate"></i>';
+      if (!btn.parentElement.querySelector('.btn-ver-dtq')) {
+        const ver = document.createElement('button');
+        ver.className = 'btn btn-success btn-sm ms-1 btn-ver-dtq';
+        ver.title = 'Ver análise salva';
+        ver.innerHTML = '<i class="fas fa-file-alt"></i>';
+        ver.onclick = () => { box.style.display = box.style.display === 'none' ? 'block' : 'none'; };
+        btn.parentElement.appendChild(ver);
+      }
+    });
+  }
+  function _montarBoxDtqSalvo(box, btnRow, a){
+    box.dataset.salvo = '1';
+    box.style.display = 'none';
+    box.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'p-2 border rounded bg-light';
+    wrap.style.fontSize = '0.85rem';
+    const cab = document.createElement('div');
+    cab.className = 'd-flex justify-content-between align-items-center gap-2 mb-1 small text-muted flex-wrap';
+    cab.innerHTML = `<span><i class="fas fa-save me-1"></i>Análise salva em ${_escDtq(_fmtSalvoEm(a.salvo_em))}${a.salvo_por ? ' por ' + _escDtq(a.salvo_por) : ''}${a.doc_usado ? ' · ' + _escDtq(a.doc_usado) : ''}</span>`;
+    const re = document.createElement('button');
+    re.className = 'btn btn-outline-primary btn-sm py-0';
+    re.innerHTML = '<i class="fas fa-rotate me-1"></i>Reanalisar DTQ';
+    re.onclick = () => { if (confirm('Refazer a análise deste DTQ com a IA? A análise salva será substituída.')) analisarDestaque(btnRow); };
+    cab.appendChild(re);
+    wrap.appendChild(cab);
+    const txt = document.createElement('div');
+    txt.className = 'analise-texto';
+    txt.innerHTML = a.resumo;
+    wrap.appendChild(txt);
+    const dBtn = document.createElement('div'); dBtn.className = 'mt-2 d-flex gap-2 flex-wrap';
+    const bq = document.createElement('button'); bq.className = 'btn btn-sm btn-dark';
+    bq.textContent = '🖼️ Criar Quadro do DTQ';
+    bq.dataset.projeto = btnRow.dataset.projeto || ''; bq.dataset.numero = btnRow.dataset.numero || '';
+    bq.dataset.autoria = btnRow.dataset.autoria || ''; bq.dataset.descricao = btnRow.dataset.descricao || '';
+    bq.dataset.analise = a.resumo; bq.dataset.urlDoc = ''; bq.dataset.labelDoc = a.doc_usado || '';
+    bq.onclick = function() { window.gerarQuadroDTQ(this); };
+    dBtn.appendChild(bq); wrap.appendChild(dBtn);
+    box.appendChild(wrap);
+  }
+  window.carregarDtqSalvos = carregarDtqSalvos;
 
   async function analisarDestaque(btn) {
     const idPrincipal = btn.dataset.idPrincipal;

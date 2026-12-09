@@ -4940,9 +4940,75 @@ def listar_emendas(id_prop):
         logger.warning(f"listar_emendas {id_prop}: {e}")
         return jsonify({'emendas': [], 'erro': str(e)})
 
+# ─── Análises de DTQ salvas ──────────────────────────────────────────────────
+_dtq_salvos_ok = {'ok': False}
+
+
+def _tabela_dtq_salvos():
+    if _dtq_salvos_ok['ok']:
+        return
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('''CREATE TABLE IF NOT EXISTS analises_dtq (
+            id_proposicao TEXT, numero TEXT, descricao TEXT, resumo TEXT, doc_usado TEXT,
+            salvo_por TEXT, salvo_em TEXT, PRIMARY KEY (id_proposicao, numero))''')
+        conn.commit()
+        _dtq_salvos_ok['ok'] = True
+    finally:
+        conn.close()
+
+
+def _chave_dtq(numero):
+    return re.sub(r'\s+', ' ', str(numero or '')).strip().upper()
+
+
 @app.route('/analisar_destaque', methods=['POST'])
 @login_required
 def analisar_destaque():
+    """Analisa o DTQ e guarda a análise (consulta depois em /destaques_salvos/<id>)."""
+    resp = _analisar_destaque_impl()
+    try:
+        r = resp[0] if isinstance(resp, tuple) else resp
+        status = resp[1] if isinstance(resp, tuple) and len(resp) > 1 else 200
+        j = r.get_json(silent=True) if status == 200 else None
+        data = request.get_json(silent=True) or {}
+        if j and j.get('resumo') and data.get('id_principal') and data.get('numero'):
+            _tabela_dtq_salvos()
+            conn = get_conn()
+            try:
+                c = conn.cursor()
+                id_p, num = str(data['id_principal']), _chave_dtq(data['numero'])
+                c.execute('DELETE FROM analises_dtq WHERE id_proposicao=? AND numero=?', (id_p, num))
+                c.execute('INSERT INTO analises_dtq (id_proposicao, numero, descricao, resumo, doc_usado, salvo_por, salvo_em) '
+                          'VALUES (?,?,?,?,?,?,?)',
+                          (id_p, num, data.get('descricao', ''), j['resumo'], j.get('doc_usado', ''),
+                           getattr(current_user, 'username', ''), now_brasilia().strftime('%Y-%m-%d %H:%M')))
+                conn.commit()
+            finally:
+                conn.close()
+    except Exception as e:
+        logger.warning(f"analisar_destaque: não salvou a análise: {e}")
+    return resp
+
+
+@app.route('/destaques_salvos/<id_prop>')
+@login_required
+def destaques_salvos(id_prop):
+    _tabela_dtq_salvos()
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('SELECT numero, descricao, resumo, doc_usado, salvo_por, salvo_em FROM analises_dtq '
+                  'WHERE id_proposicao=?', (str(id_prop),))
+        out = {r[0]: {'descricao': r[1] or '', 'resumo': r[2] or '', 'doc_usado': r[3] or '',
+                      'salvo_por': r[4] or '', 'salvo_em': r[5] or ''} for r in c.fetchall()}
+    finally:
+        conn.close()
+    return jsonify({'ok': True, 'analises': out})
+
+
+def _analisar_destaque_impl():
     data         = request.get_json()
     id_principal = data.get('id_principal', '')
     descricao    = data.get('descricao', '')
