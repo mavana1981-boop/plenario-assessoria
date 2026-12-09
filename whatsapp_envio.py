@@ -92,6 +92,30 @@ def status_sessao():
         return f'erro: {e}'
 
 
+def garantir_sessao():
+    """Cria/inicia a sessão no WAHA se ainda não existir ou estiver parada. Devolve o status."""
+    st = status_sessao()
+    try:
+        if st == 'SEM SESSÃO':
+            requests.post(f'{_url()}/api/sessions', headers=_hdr(), timeout=15,
+                          json={'name': _sessao(), 'start': True}).raise_for_status()
+        elif st in ('STOPPED', 'FAILED'):
+            requests.post(f'{_url()}/api/sessions/{_sessao()}/start', headers=_hdr(), timeout=15)
+        else:
+            return st
+        time.sleep(2)
+        return status_sessao()
+    except Exception as e:
+        return f'erro: {e}'
+
+
+def qr_png():
+    r = requests.get(f'{_url()}/api/{_sessao()}/auth/qr', headers={**_hdr(), 'Accept': 'image/png'},
+                     params={'format': 'image'}, timeout=15)
+    r.raise_for_status()
+    return r.content
+
+
 def _campo(g, *nomes):
     for n in nomes:
         v = g.get(n)

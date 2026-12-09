@@ -72,6 +72,12 @@
     <span><i class="fab fa-whatsapp me-1" style="color:#25D366"></i><b>Envio automático aos grupos:</b></span>
     <span id="wa-estado" class="text-muted">…</span>
     {% if eh_admin %}<button id="wa-toggle" class="btn btn-sm btn-outline-secondary ms-auto"></button>{% endif %}
+    {% if eh_admin %}
+    <div id="wa-conectar" class="w-100 mt-2" hidden>
+      <p class="mb-1">Para conectar: no celular do número que vai enviar, abra o WhatsApp → <b>Aparelhos conectados</b> → <b>Conectar um aparelho</b> e leia o QR code abaixo (ele se renova sozinho).</p>
+      <img id="wa-qr" alt="QR code do WhatsApp" style="width:260px;height:260px;border:1px solid #ddd;border-radius:8px">
+    </div>
+    {% endif %}
   </div>
 
   <div id="lista"><p class="text-muted" id="vazio">Carregando…</p></div>
@@ -144,6 +150,20 @@
     const dest = (waCfg.destinos||[]).length ? ' → ' + waCfg.destinos.join(' e ') : '';
     document.getElementById('wa-estado').textContent =
       (waCfg.ativo ? 'ligado' : 'desligado') + ' · WhatsApp ' + (conectado ? 'conectado' : '(' + (waCfg.sessao||'?') + ')') + dest;
+    const boxQr = document.getElementById('wa-conectar');
+    if (boxQr) {
+      if (!conectado && waCfg.sessao !== 'SCAN_QR_CODE') {
+        // sessão inexistente/parada: cria e inicia, depois recarrega
+        if (!carregaWa.tentou) { carregaWa.tentou = true;
+          fetch('/api/whatsapp/conectar', {method:'POST'}).then(() => setTimeout(carregaWa, 4000)); }
+      }
+      boxQr.hidden = waCfg.sessao !== 'SCAN_QR_CODE';
+      if (!boxQr.hidden) {
+        const img = document.getElementById('wa-qr');
+        img.src = '/api/whatsapp/qr.png?t=' + Date.now();
+        clearTimeout(carregaWa.tq); carregaWa.tq = setTimeout(carregaWa, 15000);
+      }
+    }
     const t = document.getElementById('wa-toggle');
     if (t) {
       t.textContent = waCfg.ativo ? 'Desligar' : 'Ligar';

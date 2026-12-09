@@ -555,6 +555,28 @@ def status_envio_wa():
         conn.close()
 
 
+@avisos_bp.route('/api/whatsapp/conectar', methods=['POST'])
+@login_required
+def whatsapp_conectar():
+    if not _eh_admin():
+        return jsonify({'ok': False}), 403
+    import whatsapp_envio as wa
+    return jsonify({'ok': True, 'sessao': wa.garantir_sessao()})
+
+
+@avisos_bp.route('/api/whatsapp/qr.png')
+@login_required
+def whatsapp_qr():
+    if not _eh_admin():
+        return '', 403
+    import whatsapp_envio as wa
+    from flask import Response
+    try:
+        return Response(wa.qr_png(), mimetype='image/png', headers={'Cache-Control': 'no-store'})
+    except Exception as e:
+        return jsonify({'erro': str(e)}), 502
+
+
 @avisos_bp.route('/api/whatsapp/ativo', methods=['POST'])
 @login_required
 def whatsapp_ativo():
