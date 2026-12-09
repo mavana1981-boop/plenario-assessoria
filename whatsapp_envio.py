@@ -11,7 +11,8 @@ Variáveis no Railway (serviço do app):
 Regras:
 - Só envia mensagem completa (sem lacuna "_____"); as incompletas ficam para envio manual.
 - A mesma mensagem não é enviada de novo em 30 min (o Infoleg e o monitor de "em análise" podem gerar a mesma).
-- Liga/desliga pela tela /avisos (admin); o estado fica em app_config.
+- Por padrão NÃO envia sozinho: o usuário clica em "Enviar aos grupos". O envio automático é ligado
+  pelo botão da tela /avisos; o estado fica em app_config (chave wa_envio_auto).
 """
 import hashlib
 import logging
@@ -60,11 +61,11 @@ def ativo():
     conn = _get_conn()
     c = conn.cursor()
     try:
-        c.execute('SELECT valor FROM app_config WHERE chave = ?', ('wa_envio_ativo',))
+        c.execute('SELECT valor FROM app_config WHERE chave = ?', ('wa_envio_auto',))
         r = c.fetchone()
-        return (r[0] if r else '1') == '1'
+        return (r[0] if r else '0') == '1'
     except Exception:
-        return True
+        return False
     finally:
         conn.close()
 
@@ -73,8 +74,8 @@ def definir_ativo(lig):
     conn = _get_conn()
     c = conn.cursor()
     try:
-        c.execute('DELETE FROM app_config WHERE chave = ?', ('wa_envio_ativo',))
-        c.execute('INSERT INTO app_config (chave, valor) VALUES (?, ?)', ('wa_envio_ativo', '1' if lig else '0'))
+        c.execute('DELETE FROM app_config WHERE chave = ?', ('wa_envio_auto',))
+        c.execute('INSERT INTO app_config (chave, valor) VALUES (?, ?)', ('wa_envio_auto', '1' if lig else '0'))
         conn.commit()
     finally:
         conn.close()
@@ -199,7 +200,7 @@ def pode_enviar(mensagem):
     return bool(mensagem) and LACUNA not in mensagem
 
 
-def _enviar(aviso_id, mensagem):
+def _enviar(aviso_id, mensagem, manual=False):
     h = hashlib.sha1(mensagem.encode()).hexdigest()
     agora = time.time()
     with _lock:
@@ -210,8 +211,9 @@ def _enviar(aviso_id, mensagem):
             return
         _enviadas[h] = agora
     try:
-        if not ativo():
-            _registrar(aviso_id, 'envio automático desligado')
+        if not manual and not ativo():
+            _enviadas.pop(h, None)
+            _registrar(aviso_id, 'aguardando: clique em "Enviar aos grupos"')
             return
         ids = resolver_grupos()
         if not ids:

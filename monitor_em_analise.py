@@ -279,6 +279,42 @@ def ordem_do_dia_aberta():
     return aberta
 
 
+_lock_verif = threading.Lock()
+
+
+def _verificar_eventos():
+    """Lê as sessões ativas e anuncia o que for novo. Devolve [{evento, em_analise, novos, erro}]."""
+    resumo = []
+    with _lock_verif:
+        for ev_id in _eventos_ativos():
+            info = {'evento': ev_id, 'em_analise': [], 'novos': [], 'erro': ''}
+            resumo.append(info)
+            try:
+                itens = ler_evento(ev_id)
+                _ultimo_estado[ev_id] = {'quando': datetime.now(_BRT).strftime('%H:%M:%S'),
+                                        'itens': [i['projeto'] for i in itens], 'erro': ''}
+            except Exception as e:
+                _ultimo_estado[ev_id] = {'quando': datetime.now(_BRT).strftime('%H:%M:%S'), 'itens': [], 'erro': str(e)}
+                info['erro'] = str(e)
+                continue
+            info['em_analise'] = [i['projeto'] for i in itens]
+            if not itens:
+                continue
+            ja = _ja_anunciados(ev_id)
+            novos = [i for i in itens if i['projeto'] not in ja]
+            for it in novos:
+                try:
+                    _anunciar(ev_id, it)
+                    info['novos'].append(it['projeto'])
+                    logger.info(f'[em-analise] evento {ev_id}: anunciado {it["projeto"]}')
+                except Exception as e:
+                    logger.warning(f'[em-analise] falha ao anunciar {it["projeto"]}: {e}')
+                ja.add(it['projeto'])
+            if novos:
+                _salvar_anunciados(ev_id, ja)
+    return resumo
+
+
 def verificar_uma_vez():
     try:
         if not ordem_do_dia_aberta():
@@ -286,28 +322,13 @@ def verificar_uma_vez():
     except Exception as e:
         logger.warning(f'[em-analise] não consegui ler a situação da Ordem do Dia: {e}')
         return
-    for ev_id in _eventos_ativos():
-        try:
-            itens = ler_evento(ev_id)
-            _ultimo_estado[ev_id] = {'quando': datetime.now(_BRT).strftime('%H:%M:%S'),
-                                    'itens': [i['projeto'] for i in itens], 'erro': ''}
-        except Exception as e:
-            _ultimo_estado[ev_id] = {'quando': datetime.now(_BRT).strftime('%H:%M:%S'), 'itens': [], 'erro': str(e)}
-            continue
-        if not itens:
-            continue
-        ja = _ja_anunciados(ev_id)
-        novos = [i for i in itens if i['projeto'] not in ja]
-        if not novos:
-            continue
-        for it in novos:
-            try:
-                _anunciar(ev_id, it)
-                logger.info(f'[em-analise] evento {ev_id}: anunciado {it["projeto"]}')
-            except Exception as e:
-                logger.warning(f'[em-analise] falha ao anunciar {it["projeto"]}: {e}')
-            ja.add(it['projeto'])
-        _salvar_anunciados(ev_id, ja)
+    _verificar_eventos()
+
+
+def verificar_agora():
+    """Botão de atualizar da tela /avisos: lê a página da sessão já, mesmo fora da Ordem do Dia."""
+    _cache_eventos['t'] = 0
+    return _verificar_eventos()
 
 
 def _laco():

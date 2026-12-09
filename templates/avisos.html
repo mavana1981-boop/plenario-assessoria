@@ -40,6 +40,7 @@
     </div>
     <div class="d-flex gap-2 flex-wrap">
       <button id="btn-push" class="btn btn-warning btn-sm" hidden><i class="fas fa-mobile-alt me-1"></i>Ativar notificações neste aparelho</button>
+      <button id="btn-agora" class="btn btn-outline-light btn-sm" title="Busca agora, na página da sessão, a matéria em análise"><i class="fas fa-rotate me-1"></i>Buscar matéria em análise</button>
       <button id="btn-som" class="btn btn-outline-light btn-sm"><i class="fas fa-volume-mute me-1"></i>Som desligado</button>
     </div>
   </div>
@@ -70,7 +71,7 @@
 
   {% if pode_wa %}
   <div id="wa-painel" class="bg-white border rounded p-2 mb-3 small d-flex align-items-center gap-2 flex-wrap" hidden>
-    <span><i class="fab fa-whatsapp me-1" style="color:#25D366"></i><b>Envio automático aos grupos:</b></span>
+    <span><i class="fab fa-whatsapp me-1" style="color:#25D366"></i><b>Envio aos grupos:</b></span>
     <span id="wa-estado" class="text-muted">…</span>
     <button id="wa-toggle" class="btn btn-sm btn-outline-secondary ms-auto"></button>
     
@@ -154,7 +155,7 @@
     const conectado = waCfg.sessao === 'WORKING';
     const dest = (waCfg.destinos||[]).length ? ' → ' + waCfg.destinos.join(' e ') : '';
     document.getElementById('wa-estado').textContent =
-      (waCfg.ativo ? 'ligado' : 'desligado') + ' · WhatsApp ' + (conectado ? 'conectado' : '(' + (waCfg.sessao||'?') + ')') + dest;
+      (waCfg.ativo ? 'automático LIGADO' : 'só ao clicar em "Enviar aos grupos"') + ' · WhatsApp ' + (conectado ? 'conectado' : '(' + (waCfg.sessao||'?') + ')') + dest;
     const boxQr = document.getElementById('wa-conectar');
     if (boxQr) {
       if (!conectado && waCfg.sessao !== 'SCAN_QR_CODE') {
@@ -172,7 +173,8 @@
     }
     const t = document.getElementById('wa-toggle');
     if (t) {
-      t.textContent = waCfg.ativo ? 'Desligar' : 'Ligar';
+      t.textContent = waCfg.ativo ? 'Desligar envio automático' : 'Ligar envio automático';
+      t.className = 'btn btn-sm ms-auto ' + (waCfg.ativo ? 'btn-warning' : 'btn-outline-success');
       t.onclick = async () => {
         await fetch('/api/whatsapp/ativo', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ativo: !waCfg.ativo})});
         carregaWa();
@@ -304,6 +306,26 @@
     };
   }
   prepararPush().catch(e => aviso('Erro ao preparar notificações: ' + e.message));
+
+  const btnAgora = document.getElementById('btn-agora');
+  btnAgora.onclick = async () => {
+    btnAgora.disabled = true;
+    const orig = btnAgora.innerHTML;
+    btnAgora.innerHTML = '<i class="fas fa-rotate fa-spin me-1"></i>Buscando…';
+    try {
+      const d = await (await fetch('/api/avisos/em-analise/agora', {method:'POST'})).json();
+      const ss = d.sessoes || [];
+      let t;
+      if (!d.ok) t = 'Erro ao buscar: ' + (d.erro || '');
+      else if (!ss.length) t = 'Nenhuma sessão deliberativa aberta hoje.';
+      else t = ss.map(s => s.erro ? `Sessão ${s.evento}: erro ao ler a página (${s.erro})`
+          : !s.em_analise.length ? `Sessão ${s.evento}: nenhuma matéria em análise agora.`
+          : `Em análise: ${s.em_analise.join(', ')}` + (s.novos.length ? ' — aviso criado.' : ' — já estava nos avisos.')).join(' ');
+      aviso(t);
+      buscar();
+    } catch(e){ aviso('Erro ao buscar: ' + e.message); }
+    btnAgora.disabled = false; btnAgora.innerHTML = orig;
+  };
 
   const btnTeste = document.getElementById('btn-teste');
   if (btnTeste) btnTeste.onclick = async () => {

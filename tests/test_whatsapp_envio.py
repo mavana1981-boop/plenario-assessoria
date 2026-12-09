@@ -31,13 +31,14 @@ def test_resolver_e_enviar(tmp_path, monkeypatch):
     monkeypatch.setattr(wa.time, 'sleep', lambda s: None)
     assert wa.resolver_grupos(forcar=True) == ['2@g.us', '3@g.us']   # comunidade → grupo de avisos
     assert not wa.pode_enviar('🔵 Em apreciação:\n\n* *_____*')
-    wa._enviar(1, '🔵 Em apreciação: PL 1/2026')
-    wa._enviar(2, '🔵 Em apreciação: PL 1/2026')   # repetida
+    wa._enviar(1, '🔵 Em apreciação: PL 1/2026')     # automático desligado (padrão): não envia
+    assert enviados == []
+    wa._enviar(1, '🔵 Em apreciação: PL 1/2026', manual=True)
+    wa._enviar(2, '🔵 Em apreciação: PL 1/2026', manual=True)   # repetida
     assert enviados == ['2@g.us', '3@g.us']
     c = get_conn()
     st = dict(c.execute('SELECT id, envio_wa FROM infoleg_avisos').fetchall())
     assert st[1] == 'enviada a 2 de 2 grupo(s)' and 'repetida' in st[2]
-    wa.definir_ativo(False)
-    wa._enviadas.clear()
+    wa.definir_ativo(True)
     wa._enviar(1, 'outra')
-    assert enviados == ['2@g.us', '3@g.us']
+    assert enviados[-2:] == ['2@g.us', '3@g.us'] and len(enviados) == 4

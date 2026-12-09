@@ -471,6 +471,18 @@ def tela_avisos():
     return render_template('avisos.html', eh_admin=eh_admin, webhook=webhook, pode_wa=pode_whatsapp())
 
 
+@avisos_bp.route('/api/avisos/em-analise/agora', methods=['POST'])
+@login_required
+def em_analise_agora():
+    """Botão de atualizar: busca já, na página da sessão, a matéria em análise e cria o aviso se for nova."""
+    import monitor_em_analise as mon
+    try:
+        res = mon.verificar_agora()
+    except Exception as e:
+        return jsonify({'ok': False, 'erro': str(e)}), 500
+    return jsonify({'ok': True, 'sessoes': res})
+
+
 @avisos_bp.route('/api/avisos/teste', methods=['POST'])
 @login_required
 def aviso_teste():
@@ -621,7 +633,7 @@ def enviar_wa_manual(aviso_id):
     if not wa.pode_enviar(msg):
         return jsonify({'ok': False, 'erro': 'A mensagem tem campos em branco (_____). Complete antes de enviar.'}), 400
     wa._registrar(aviso_id, 'enviando…')
-    threading.Thread(target=wa._enviar, args=(aviso_id, msg), daemon=True).start()
+    threading.Thread(target=wa._enviar, args=(aviso_id, msg, True), daemon=True).start()
     return jsonify({'ok': True})
 
 
