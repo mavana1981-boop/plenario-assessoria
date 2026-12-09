@@ -2069,6 +2069,22 @@
     }
   }
 
+  // Objeto do DTQ = o texto que está sendo votado (texto da emenda / trecho destacado), tirado da análise.
+  function _objetoDoDtq(el) {
+    if (!el) return '';
+    const limpa = t => String(t || '').replace(/\s+/g, ' ').trim();
+    const bq = el.querySelector('blockquote');
+    if (bq && limpa(bq.textContent)) return limpa(bq.textContent);
+    // Sem trecho literal (ex.: emenda sem PDF): usa o parágrafo "Objeto..." / "Emenda nº..."
+    for (const p of el.querySelectorAll('p')) {
+      const st = p.querySelector('strong');
+      if (st && /^(objeto|emenda n)/i.test(limpa(st.textContent))) {
+        return limpa(p.textContent.replace(st.textContent, '')).replace(/^[:\-–\s]+/, '');
+      }
+    }
+    return '';
+  }
+
   function gerarTabelaDestaques(projetoFiltro) {
     // Coleta todos os destaques analisados na página.
     // Estrutura HTML real: o botão com data-numero fica numa <tr>, e o box de
@@ -2093,8 +2109,9 @@
       // de analisarDestaque/_executarAnaliseDestaque.
       const innerDiv = box.querySelector('.analise-texto') || box.querySelector('div');
       const analise  = ((innerDiv ? (innerDiv.innerText || innerDiv.textContent) : (box.innerText || box.textContent)) || '').trim();
+      const objeto   = _objetoDoDtq(innerDiv || box);
 
-      if (numero && analise) destaques.push({ numero, descricao, autoria, projeto, analise });
+      if (numero && analise) destaques.push({ numero, descricao, autoria, projeto, analise, objeto });
     });
 
     // Fallback: se nenhuma análise foi localizada via box, tenta pelos botões "Criar Quadro do DTQ",
@@ -2109,6 +2126,7 @@
           autoria:   bq.dataset.autoria   || '',
           projeto:   bq.dataset.projeto   || '',
           analise:   analiseTxt,
+          objeto:    (() => { const t = document.createElement('div'); t.innerHTML = bq.dataset.analise || ''; return _objetoDoDtq(t); })(),
         });
       });
     }
@@ -2124,7 +2142,8 @@
       td{border:1px solid #ccc;padding:8px 10px;vertical-align:top}
       tr:nth-child(even){background:#f5f7ff}
       .num{font-weight:bold;color:#2c3e6b;white-space:nowrap}
-      .analise{font-size:12px;color:#222;max-width:420px}
+      .analise{font-size:12px;color:#222;max-width:320px}
+      .objeto{font-size:11px;color:#333;font-style:italic;max-width:380px;white-space:pre-wrap}
       .analise div{margin-bottom:3px}
       .analise .sim{color:#1a7a3a}.analise .nao{color:#b03030}
       .analise .carreg{color:#888;font-style:italic}
@@ -2142,7 +2161,7 @@
     } else {
       const tbl = pd.createElement('table');
       const thead = pd.createElement('thead');
-      thead.innerHTML = '<tr><th>#</th><th>Número</th><th>Autoria</th><th>Descrição</th><th>Análise resumida</th></tr>';
+      thead.innerHTML = '<tr><th>#</th><th>Número</th><th>Autoria</th><th>Descrição</th><th>Objeto do DTQ</th><th>Análise resumida</th></tr>';
       tbl.appendChild(thead);
       const tbody = pd.createElement('tbody');
       destaques.forEach((d, i) => {
@@ -2151,6 +2170,7 @@
           <td class="num">${d.numero}</td>
           <td>${d.autoria||'—'}</td>
           <td>${d.descricao||'—'}</td>
+          <td class="objeto">${d.objeto ? (d.objeto.length > 1200 ? d.objeto.slice(0, 1200) + '…' : d.objeto).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])) : '—'}</td>
           <td class="analise" data-num="${d.numero}"><span class="carreg">resumindo…</span></td>`;
         tbody.appendChild(tr);
       });
