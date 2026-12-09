@@ -2188,7 +2188,7 @@
             const d = destaques.find(x => x.numero === td.dataset.num) || {};
             td.innerHTML = v
               ? `<div>${esc(v.objeto)}</div><div class="sim"><b>SIM:</b> ${esc(v.sim)}</div><div class="nao"><b>NÃO:</b> ${esc(v.nao)}</div>`
-              : esc((d.analise||'').slice(0, 280)) + ((d.analise||'').length > 280 ? '…' : '');
+              : '<div class="carreg">Resumo indisponível agora — feche e abra a tabela de novo.</div>' + esc((d.analise||'').slice(0, 280)) + ((d.analise||'').length > 280 ? '…' : '');
           });
         })
         .catch(() => pd.querySelectorAll('td.analise').forEach(td => {

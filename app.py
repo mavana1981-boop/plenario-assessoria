@@ -4232,6 +4232,34 @@ def _tabela_resumos_dtq():
         conn.close()
 
 
+def _ler_resumos_dtq(texto):
+    """Lê a resposta em blocos '### DTQ n / OBJETO: / SIM: / NAO:' (aceita também JSON, se a IA insistir)."""
+    texto = re.sub(r'```\w*', '', texto or '')
+    out = {}
+    for bloco in re.split(r'^\s*#{2,}\s*', texto, flags=re.M):
+        linhas = bloco.strip().splitlines()
+        if not linhas:
+            continue
+        numero = linhas[0].strip().strip('*: ')
+        corpo = '\n'.join(linhas[1:])
+        campos = {}
+        for rot, chave in (('OBJETO', 'objeto'), ('SIM', 'sim'), (r'N[AÃ]O', 'nao')):
+            m = re.search(r'^\s*\**\s*' + rot + r'\s*\**\s*:\s*\**\s*(.+?)(?=^\s*\**\s*(?:OBJETO|SIM|N[AÃ]O)\s*\**\s*:|\Z)',
+                          corpo, re.M | re.S | re.I)
+            if m:
+                campos[chave] = ' '.join(m.group(1).split()).strip('* ')
+        if numero and campos.get('objeto') and (campos.get('sim') or campos.get('nao')):
+            out[numero] = campos
+    if not out:
+        try:
+            m = re.search(r'\{.*\}', texto, re.S)
+            j = json.loads(m.group(0)) if m else {}
+            out = {k: v for k, v in j.items() if isinstance(v, dict)}
+        except Exception:
+            pass
+    return out
+
+
 @app.route('/resumir_destaques', methods=['POST'])
 @login_required
 def resumir_destaques():
@@ -4272,16 +4300,18 @@ def resumir_destaques():
                   "- sim: consequência concreta do voto SIM, de 10 a 20 palavras\n"
                   "- nao: consequência concreta do voto NÃO, de 10 a 20 palavras\n"
                   "Respeite a regra de voto de cada destaque.\n\n" + "\n\n".join(blocos) +
-                  '\n\nResponda APENAS com JSON: {"<número do DTQ exatamente como acima>": '
-                  '{"objeto": "...", "sim": "...", "nao": "..."}, ...}')
-        try:
-            texto, fonte = ia_chain(prompt, max_tokens=3000, temperatura=0.2, contexto="resumir_destaques")
-            texto = re.sub(r'```(?:json)?|```', '', texto).strip()
-            m = re.search(r'\{.*\}', texto, re.S)
-            dados = json.loads(m.group(0) if m else texto)
-        except Exception as e:
-            logger.warning(f"resumir_destaques: IA falhou: {e}")
-            dados = {}
+                  "\n\nResponda SOMENTE neste formato de texto (sem JSON, sem markdown), um bloco por destaque:\n"
+                  "### <número do DTQ exatamente como acima>\nOBJETO: ...\nSIM: ...\nNAO: ...")
+        dados = {}
+        for tentativa in range(2):
+            try:
+                texto, fonte = ia_chain(prompt, max_tokens=3000, temperatura=0.2, contexto="resumir_destaques")
+                dados = _ler_resumos_dtq(texto)
+                if dados:
+                    break
+                logger.warning(f"resumir_destaques: resposta sem blocos reconhecíveis (tentativa {tentativa + 1})")
+            except Exception as e:
+                logger.warning(f"resumir_destaques: IA falhou: {e}")
         norm = lambda t: re.sub(r'\W', '', str(t)).upper()
         por_norm = {norm(k): v for k, v in (dados or {}).items() if isinstance(v, dict)}
         conn = get_conn()
