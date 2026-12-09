@@ -4756,7 +4756,7 @@ def debug_destaque():
     url_doc_sel  = data.get('url_documento', '')
     descricao    = data.get('descricao', '')
 
-    texto_doc = extrair_texto_documento(url_doc_sel) if url_doc_sel else ''
+    texto_doc = (extrair_texto_documento(url_doc_sel) if url_doc_sel else '') or ''
 
     refs_leis = re.findall(r'[Ll]ei\s+(?:n[º°.]?\s*)?([\d.]+)[/\-](\d{4})', descricao)
     texto_relevante = ''
