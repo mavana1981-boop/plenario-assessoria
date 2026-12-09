@@ -4249,7 +4249,7 @@ def resumir_destaques():
             analise = re.sub(r'\s+', ' ', str(d.get('analise') or '')).strip()
             if not numero or not analise:
                 continue
-            chave = hashlib.sha1(f"{d.get('projeto','')}|{numero}|{analise}".encode()).hexdigest()
+            chave = hashlib.sha1(f"v2|{d.get('projeto','')}|{numero}|{analise}".encode()).hexdigest()
             c.execute('SELECT dados FROM resumos_dtq WHERE chave=?', (chave,))
             row = c.fetchone()
             if row and row[0]:
@@ -4265,15 +4265,17 @@ def resumir_destaques():
             blocos.append(f"### {numero}\nDescrição: {d.get('descricao','')}\nRegra de voto: {_regra_sim_nao_dtq(d.get('descricao',''))}"
                           f"\nAnálise: {analise[:2500]}")
         prompt = ("Você é assessor legislativo da Câmara dos Deputados. Para cada destaque abaixo, escreva um resumo "
-                  "TELEGRÁFICO para uma tabela de plenário. Sem rodeios, sem repetir o nome do projeto, sem 'o destaque visa'.\n"
-                  "- objeto: o que está em jogo, no máximo 15 palavras\n"
-                  "- sim: efeito prático do voto SIM, no máximo 10 palavras\n"
-                  "- nao: efeito prático do voto NÃO, no máximo 10 palavras\n"
+                  "para uma tabela de plenário, que um deputado entenda em 15 segundos. Linguagem direta e concreta, "
+                  "sem jargão desnecessário, sem repetir o nome do projeto, sem 'o destaque visa'.\n"
+                  "- objeto: explique o que está sendo proposto e o que muda na prática em relação ao texto do relator "
+                  "(quem é afetado, qual regra/valor/prazo muda). 2 frases, de 25 a 45 palavras no total\n"
+                  "- sim: consequência concreta do voto SIM, de 10 a 20 palavras\n"
+                  "- nao: consequência concreta do voto NÃO, de 10 a 20 palavras\n"
                   "Respeite a regra de voto de cada destaque.\n\n" + "\n\n".join(blocos) +
                   '\n\nResponda APENAS com JSON: {"<número do DTQ exatamente como acima>": '
                   '{"objeto": "...", "sim": "...", "nao": "..."}, ...}')
         try:
-            texto, fonte = ia_chain(prompt, max_tokens=1500, temperatura=0.2, contexto="resumir_destaques")
+            texto, fonte = ia_chain(prompt, max_tokens=3000, temperatura=0.2, contexto="resumir_destaques")
             texto = re.sub(r'```(?:json)?|```', '', texto).strip()
             m = re.search(r'\{.*\}', texto, re.S)
             dados = json.loads(m.group(0) if m else texto)

@@ -2142,7 +2142,7 @@
       td{border:1px solid #ccc;padding:8px 10px;vertical-align:top}
       tr:nth-child(even){background:#f5f7ff}
       .num{font-weight:bold;color:#2c3e6b;white-space:nowrap}
-      .analise{font-size:12px;color:#222;max-width:320px}
+      .analise{font-size:12px;color:#222;max-width:360px}
       .objeto{font-size:11px;color:#333;font-style:italic;max-width:380px;white-space:pre-wrap}
       .analise div{margin-bottom:3px}
       .analise .sim{color:#1a7a3a}.analise .nao{color:#b03030}
@@ -2187,7 +2187,7 @@
             const v = res[td.dataset.num];
             const d = destaques.find(x => x.numero === td.dataset.num) || {};
             td.innerHTML = v
-              ? `<div><b>${esc(v.objeto)}</b></div><div class="sim"><b>SIM:</b> ${esc(v.sim)}</div><div class="nao"><b>NÃO:</b> ${esc(v.nao)}</div>`
+              ? `<div>${esc(v.objeto)}</div><div class="sim"><b>SIM:</b> ${esc(v.sim)}</div><div class="nao"><b>NÃO:</b> ${esc(v.nao)}</div>`
               : esc((d.analise||'').slice(0, 280)) + ((d.analise||'').length > 280 ? '…' : '');
           });
         })
