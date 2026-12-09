@@ -66,6 +66,13 @@
   </details>
   {% endif %}
 
+  <div class="bg-white border rounded p-2 mb-3 small d-flex align-items-center gap-2 flex-wrap">
+    <span><i class="fab fa-whatsapp me-1" style="color:#25D366"></i>Enviar mensagens para:</span>
+    <input id="wa-numero" type="tel" class="form-control form-control-sm" style="max-width:190px" placeholder="(61) 99999-9999">
+    <button id="wa-salvar" class="btn btn-sm btn-outline-success">Salvar</button>
+    <span id="wa-info" class="text-muted"></span>
+  </div>
+
   <div id="lista"><p class="text-muted" id="vazio">Carregando…</p></div>
 </div>
 
@@ -95,18 +102,46 @@
   document.getElementById('btn-som').onclick = () => { som = !som; localStorageSet('avisos_som', som?'1':'0'); atualizaBtnSom(); if(som) bip(); };
   atualizaBtnSom();
 
+  // ── Contato do WhatsApp (guardado neste aparelho) ──
+  function normalizaNumero(v){
+    let d = (v||'').replace(/\D/g, '');
+    if (d.length === 10 || d.length === 11) d = '55' + d;   // DDD + número → com o código do Brasil
+    return d;
+  }
+  function waNumero(){ return normalizaNumero(localStorageGet('avisos_wa_numero') || ''); }
+  function atualizaWaInfo(){
+    const n = waNumero();
+    document.getElementById('wa-info').textContent = n
+      ? 'O botão Enviar abre a conversa com este número, com a mensagem pronta.'
+      : 'Sem número: o botão Enviar abre o WhatsApp para você escolher o contato.';
+  }
+  const waInput = document.getElementById('wa-numero');
+  waInput.value = localStorageGet('avisos_wa_numero') || '';
+  document.getElementById('wa-salvar').onclick = () => {
+    const n = normalizaNumero(waInput.value);
+    if (waInput.value.trim() && n.length < 12) { document.getElementById('wa-info').textContent = 'Número incompleto — use DDD + número.'; return; }
+    localStorageSet('avisos_wa_numero', waInput.value.trim());
+    atualizaWaInfo();
+  };
+  atualizaWaInfo();
+
   function blocoMsg(a){
     if (!a.mensagem) return `<div class="msg sem" data-id="${a.id}">Sem modelo de mensagem para este aviso
       <button class="btn btn-link btn-sm p-0 ms-2 refazer">refazer</button></div>`;
     return `<div class="msg" data-id="${a.id}">
       <div class="cab"><span><i class="fab fa-whatsapp me-1"></i>Mensagem${a.tipo_msg ? ' — ' + esc(a.tipo_msg) : ''}</span>
-        <span><button class="btn btn-success btn-sm py-0 copiar"><i class="fas fa-copy me-1"></i>Copiar</button>
+        <span><button class="btn btn-success btn-sm py-0 enviar-wa" title="Abrir no WhatsApp com a mensagem pronta"><i class="fab fa-whatsapp me-1"></i>Enviar</button>
+        <button class="btn btn-outline-success btn-sm py-0 copiar"><i class="fas fa-copy me-1"></i>Copiar</button>
         <button class="btn btn-outline-secondary btn-sm py-0 refazer" title="Gerar de novo com a pauta e a orientação atuais"><i class="fas fa-rotate"></i></button></span></div>
       <pre>${esc(a.mensagem)}</pre></div>`;
   }
   lista.addEventListener('click', async ev => {
     const box = ev.target.closest('.msg'); if (!box) return;
-    if (ev.target.closest('.copiar')) {
+    if (ev.target.closest('.enviar-wa')) {
+      const num = waNumero();
+      const txt = encodeURIComponent(box.querySelector('pre').textContent);
+      window.open(num ? `https://wa.me/${num}?text=${txt}` : `https://wa.me/?text=${txt}`, '_blank');
+    } else if (ev.target.closest('.copiar')) {
       const b = ev.target.closest('.copiar');
       try { await navigator.clipboard.writeText(box.querySelector('pre').textContent); b.innerHTML = '<i class="fas fa-check me-1"></i>Copiado'; }
       catch(e) { b.textContent = 'Erro ao copiar'; }
