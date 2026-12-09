@@ -25,6 +25,8 @@
     .msg{margin-top:8px;background:#f0fdf4;border:1px solid #25D366;border-radius:8px;padding:8px 10px}
     .msg .cab{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:.75rem;color:#128C7E;font-weight:600;margin-bottom:4px}
     .msg pre{white-space:pre-wrap;font-family:inherit;font-size:.86rem;margin:0}
+    .msg .wa-st{font-size:.75rem;color:#5f6874;margin-top:4px}
+    .msg .wa-st.ok{color:#128C7E}.msg .wa-st.erro{color:#c0392b}
     .msg.sem{background:#f7f7f7;border-color:#ddd;color:#7a8696;font-size:.8rem}
   </style>
 </head>
@@ -66,6 +68,12 @@
   </details>
   {% endif %}
 
+  <div id="wa-painel" class="bg-white border rounded p-2 mb-3 small d-flex align-items-center gap-2 flex-wrap" hidden>
+    <span><i class="fab fa-whatsapp me-1" style="color:#25D366"></i><b>Envio automático aos grupos:</b></span>
+    <span id="wa-estado" class="text-muted">…</span>
+    {% if eh_admin %}<button id="wa-toggle" class="btn btn-sm btn-outline-secondary ms-auto"></button>{% endif %}
+  </div>
+
   <div id="lista"><p class="text-muted" id="vazio">Carregando…</p></div>
 </div>
 
@@ -95,23 +103,78 @@
   document.getElementById('btn-som').onclick = () => { som = !som; localStorageSet('avisos_som', som?'1':'0'); atualizaBtnSom(); if(som) bip(); };
   atualizaBtnSom();
 
+  // ── Situação do envio ao WhatsApp ──
+  let waCfg = {configurado:false};
+  function textoEnvio(a){
+    if (a.envio_wa) return a.envio_wa;
+    if (!waCfg.configurado) return '';
+    if ((a.mensagem||'').includes('_____')) return 'não enviada automaticamente: tem campos em branco';
+    return '';
+  }
+  function linhaEnvio(a){
+    const t = textoEnvio(a);
+    const cls = /^enviada/.test(t) ? 'ok' : (/erro/.test(t) ? 'erro' : '');
+    return `<div class="wa-st ${cls}">${t ? '<i class="fab fa-whatsapp me-1"></i>' + esc(t) : ''}</div>`;
+  }
+  function setEnvio(box, t){
+    const el = box.querySelector('.wa-st'); if (!el) return;
+    el.className = 'wa-st ' + (/^enviada/.test(t) ? 'ok' : (/erro/.test(t) ? 'erro' : ''));
+    el.innerHTML = t ? '<i class="fab fa-whatsapp me-1"></i>' + esc(t) : '';
+  }
+  async function atualizaEnvios(){
+    if (!waCfg.configurado) return;
+    // acompanha os avisos recentes cujo envio ainda não terminou
+    const pend = [...lista.querySelectorAll('.msg[data-id]')].slice(0, 15)
+      .filter(b => { const t = b.querySelector('.wa-st')?.textContent || ''; return !t || /enviando/.test(t); });
+    if (!pend.length) return;
+    try {
+      const d = await (await fetch('/api/avisos/envio-wa?ids=' + pend.map(b => b.dataset.id).join(','), {cache:'no-store'})).json();
+      pend.forEach(b => { if (d[b.dataset.id]) setEnvio(b, d[b.dataset.id]); });
+    } catch(e){}
+  }
+  setInterval(atualizaEnvios, 4000);
+  async function carregaWa(){
+    try {
+      waCfg = await (await fetch('/api/whatsapp/status', {cache:'no-store'})).json();
+    } catch(e){ return; }
+    const painel = document.getElementById('wa-painel');
+    if (!waCfg.configurado) return;
+    painel.hidden = false;
+    const conectado = waCfg.sessao === 'WORKING';
+    const dest = (waCfg.destinos||[]).length ? ' → ' + waCfg.destinos.join(' e ') : '';
+    document.getElementById('wa-estado').textContent =
+      (waCfg.ativo ? 'ligado' : 'desligado') + ' · WhatsApp ' + (conectado ? 'conectado' : '(' + (waCfg.sessao||'?') + ')') + dest;
+    const t = document.getElementById('wa-toggle');
+    if (t) {
+      t.textContent = waCfg.ativo ? 'Desligar' : 'Ligar';
+      t.onclick = async () => {
+        await fetch('/api/whatsapp/ativo', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ativo: !waCfg.ativo})});
+        carregaWa();
+      };
+    }
+  }
+  carregaWa(); setInterval(carregaWa, 60000);
+
   function blocoMsg(a){
     if (!a.mensagem) return `<div class="msg sem" data-id="${a.id}">Sem modelo de mensagem para este aviso
       <button class="btn btn-link btn-sm p-0 ms-2 refazer">refazer</button></div>`;
     return `<div class="msg" data-id="${a.id}">
       <div class="cab"><span><i class="fab fa-whatsapp me-1"></i>Mensagem${a.tipo_msg ? ' — ' + esc(a.tipo_msg) : ''}</span>
-        <span><button class="btn btn-success btn-sm py-0 enviar-wa" title="Abrir o WhatsApp com a mensagem pronta para escolher os grupos"><i class="fab fa-whatsapp me-1"></i>Enviar</button>
+        <span><button class="btn btn-success btn-sm py-0 enviar-wa" title="Enviar agora aos grupos do WhatsApp"><i class="fab fa-whatsapp me-1"></i>Enviar aos grupos</button>
         <button class="btn btn-outline-success btn-sm py-0 copiar"><i class="fas fa-copy me-1"></i>Copiar</button>
         <button class="btn btn-outline-secondary btn-sm py-0 refazer" title="Gerar de novo com a pauta e a orientação atuais"><i class="fas fa-rotate"></i></button></span></div>
-      <pre>${esc(a.mensagem)}</pre></div>`;
+      <pre>${esc(a.mensagem)}</pre>${linhaEnvio(a)}</div>`;
   }
   lista.addEventListener('click', async ev => {
     const box = ev.target.closest('.msg'); if (!box) return;
     if (ev.target.closest('.enviar-wa')) {
-      // Abre o "Enviar para…" do WhatsApp com a mensagem pronta; lá dá para marcar os dois grupos de uma vez.
-      // (Link do WhatsApp não consegue apontar para um grupo — só para número —, por isso a escolha é na tela dele.)
-      const txt = encodeURIComponent(box.querySelector('pre').textContent);
-      window.open(`https://wa.me/?text=${txt}`, '_blank');
+      const b = ev.target.closest('.enviar-wa');
+      if (!confirm('Enviar esta mensagem aos grupos do WhatsApp agora?')) return;
+      b.disabled = true;
+      const r = await fetch('/api/avisos/' + box.dataset.id + '/enviar-wa', {method:'POST'});
+      const d = await r.json().catch(() => ({}));
+      b.disabled = false;
+      setEnvio(box, d.ok ? 'enviando…' : ('erro: ' + (d.erro || 'falhou')));
     } else if (ev.target.closest('.copiar')) {
       const b = ev.target.closest('.copiar');
       try { await navigator.clipboard.writeText(box.querySelector('pre').textContent); b.innerHTML = '<i class="fas fa-check me-1"></i>Copiado'; }

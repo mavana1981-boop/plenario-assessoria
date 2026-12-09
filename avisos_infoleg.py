@@ -61,7 +61,7 @@ def _criar_tabelas():
             chave TEXT PRIMARY KEY, valor TEXT)''')
         conn.commit()
         # Mensagem gerada no modelo do "Mensagens Plenário" (guardada junto do aviso, no log)
-        for col in ('mensagem', 'tipo_msg'):
+        for col in ('mensagem', 'tipo_msg', 'envio_wa'):
             try:
                 if _use_pg:
                     c.execute(f'ALTER TABLE infoleg_avisos ADD COLUMN IF NOT EXISTS {col} TEXT')
@@ -406,6 +406,11 @@ def registrar_aviso(titulo, texto, mensagem_pronta=None):
             conn.close()
         _ultimo_id = max(_ultimo_id, int(novo_id))
     threading.Thread(target=_enviar_push, args=(titulo, texto, novo_id), daemon=True).start()
+    try:
+        import whatsapp_envio
+        whatsapp_envio.enviar_aviso(novo_id, mensagem)
+    except Exception as e:
+        logger.warning(f'[avisos] envio ao WhatsApp não disparou: {e}')
     return novo_id
 
 
@@ -441,11 +446,11 @@ def listar_avisos():
     conn = _get_conn()
     c = conn.cursor()
     try:
-        c.execute('SELECT id, recebido_em, titulo, texto, mensagem, tipo_msg FROM infoleg_avisos WHERE id > ? '
+        c.execute('SELECT id, recebido_em, titulo, texto, mensagem, tipo_msg, envio_wa FROM infoleg_avisos WHERE id > ? '
                   'ORDER BY id DESC LIMIT ?', (apos, limite))
         from mensagem_aviso import ROTULOS
         avisos = [{'id': r[0], 'recebido_em': r[1], 'titulo': r[2] or '', 'texto': r[3] or '',
-                   'mensagem': r[4] or '', 'tipo_msg': ROTULOS.get(r[5] or '', '')}
+                   'mensagem': r[4] or '', 'tipo_msg': ROTULOS.get(r[5] or '', ''), 'envio_wa': r[6] or ''}
                   for r in c.fetchall()]
     finally:
         conn.close()
@@ -510,6 +515,79 @@ def diagnostico_em_analise():
     return jsonify(out)
 
 
+# ─── WhatsApp (WAHA) ─────────────────────────────────────────────────────────
+def _eh_admin():
+    return (current_user.role or '').lower() == 'admin'
+
+
+@avisos_bp.route('/api/whatsapp/status')
+@login_required
+def whatsapp_status():
+    import whatsapp_envio as wa
+    out = {'configurado': wa.configurado(), 'ativo': wa.ativo()}
+    if wa.configurado():
+        out['sessao'] = wa.status_sessao()
+        if request.args.get('grupos') and _eh_admin():
+            try:
+                wa.resolver_grupos(forcar=True)
+                out['destinos'] = wa._grupos_cache['nomes']
+                out['todos_grupos'] = [g['nome'] + (' (comunidade)' if g['comunidade'] else '')
+                                       + (' (avisos)' if g['avisos'] else '') for g in wa.listar_grupos()]
+            except Exception as e:
+                out['erro_grupos'] = str(e)
+        else:
+            out['destinos'] = wa._grupos_cache['nomes']
+    return jsonify(out)
+
+
+@avisos_bp.route('/api/avisos/envio-wa')
+@login_required
+def status_envio_wa():
+    ids = [int(x) for x in (request.args.get('ids') or '').split(',') if x.strip().isdigit()][:50]
+    if not ids:
+        return jsonify({})
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute(f'SELECT id, envio_wa FROM infoleg_avisos WHERE id IN ({",".join("?" * len(ids))})', ids)
+        return jsonify({str(r[0]): r[1] or '' for r in c.fetchall()})
+    finally:
+        conn.close()
+
+
+@avisos_bp.route('/api/whatsapp/ativo', methods=['POST'])
+@login_required
+def whatsapp_ativo():
+    if not _eh_admin():
+        return jsonify({'ok': False}), 403
+    import whatsapp_envio as wa
+    lig = bool((request.get_json(silent=True) or {}).get('ativo'))
+    wa.definir_ativo(lig)
+    return jsonify({'ok': True, 'ativo': lig})
+
+
+@avisos_bp.route('/api/avisos/<int:aviso_id>/enviar-wa', methods=['POST'])
+@login_required
+def enviar_wa_manual(aviso_id):
+    """Envia a mensagem de um aviso aos grupos agora (ex.: depois de completar com o 'refazer')."""
+    import whatsapp_envio as wa
+    if not wa.configurado():
+        return jsonify({'ok': False, 'erro': 'WhatsApp não configurado'}), 400
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT mensagem FROM infoleg_avisos WHERE id = ?', (aviso_id,))
+        row = c.fetchone()
+    finally:
+        conn.close()
+    msg = (row[0] or '') if row else ''
+    if not wa.pode_enviar(msg):
+        return jsonify({'ok': False, 'erro': 'A mensagem tem campos em branco (_____). Complete antes de enviar.'}), 400
+    wa._registrar(aviso_id, 'enviando…')
+    threading.Thread(target=wa._enviar, args=(aviso_id, msg), daemon=True).start()
+    return jsonify({'ok': True})
+
+
 # ─── Inscrição de aparelhos para Web Push ────────────────────────────────────
 @avisos_bp.route('/api/push/chave')
 @login_required
@@ -559,6 +637,8 @@ def init_avisos(app, get_conn, use_postgres):
     _use_pg = use_postgres
     try:
         _criar_tabelas()
+        import whatsapp_envio
+        whatsapp_envio.init(get_conn)
         logger.info('✅ Avisos do Infoleg prontos')
         threading.Thread(target=_preencher_antigos, daemon=True).start()
     except Exception as e:
