@@ -407,6 +407,12 @@ def registrar_aviso(titulo, texto, mensagem_pronta=None):
         _ultimo_id = max(_ultimo_id, int(novo_id))
     threading.Thread(target=_enviar_push, args=(titulo, texto, novo_id), daemon=True).start()
     try:
+        import resultado_votacao
+        if titulo != resultado_votacao.TITULO and resultado_votacao.eh_fim_de_votacao_nominal(titulo, texto):
+            resultado_votacao.disparar()
+    except Exception as e:
+        logger.warning(f'[avisos] busca do resultado da votação não disparou: {e}')
+    try:
         import whatsapp_envio
         whatsapp_envio.enviar_aviso(novo_id, mensagem)
     except Exception as e:
@@ -481,6 +487,18 @@ def em_analise_agora():
     except Exception as e:
         return jsonify({'ok': False, 'erro': str(e)}), 500
     return jsonify({'ok': True, 'sessoes': res})
+
+
+@avisos_bp.route('/api/avisos/resultado/agora', methods=['POST'])
+@login_required
+def resultado_agora():
+    """Botão: procura já, na API, o resultado das votações nominais da última hora ainda não publicadas."""
+    import resultado_votacao as rv
+    try:
+        n = rv.procurar_uma_vez(_agora() - timedelta(minutes=60))
+    except Exception as e:
+        return jsonify({'ok': False, 'erro': str(e)}), 500
+    return jsonify({'ok': True, 'publicadas': n})
 
 
 @avisos_bp.route('/api/avisos/teste', methods=['POST'])
@@ -688,6 +706,8 @@ def init_avisos(app, get_conn, use_postgres):
         _criar_tabelas()
         import whatsapp_envio
         whatsapp_envio.init(get_conn)
+        import resultado_votacao
+        resultado_votacao.init(get_conn)
         logger.info('✅ Avisos do Infoleg prontos')
         threading.Thread(target=_preencher_antigos, daemon=True).start()
     except Exception as e:

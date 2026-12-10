@@ -145,6 +145,10 @@ def classificar(titulo, texto):
     if re.search(r'abertura do painel|abert[ao] o painel|painel (eletronico )?aberto', t) and 'votacao' not in t:
         return None, {}
 
+    # Fim da votação nominal: o resultado vem num aviso próprio (resultado_votacao.py), com o placar da API.
+    if re.search(r'votacao nominal encerrad|encerrad[ao] a votacao nominal|encerramento da votacao nominal', t):
+        return None, {}
+
     if re.search(r'votacao nominal|processo nominal|em votacao nominal|votacao no painel|painel de votacao', t):
         return 'votacao', {'objeto': _objeto_votacao(t, bruto)}
 
