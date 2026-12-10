@@ -300,12 +300,13 @@ def _mensagem_para(titulo, texto, recebido_em):
                 return 'apresentacao', montar('apresentacao', item, {})
         except Exception as e:
             logger.warning(f'[avisos] mensagem de em-análise: {e}')
-    if titulo == 'Resultado da votação nominal':
+    if titulo in ('Resultado da votação nominal', 'Resultado da votação simbólica'):
         try:
             import resultado_votacao as rv
             desc = texto.split(' — ', 1)[1] if ' — ' in (texto or '') and not (texto or '').lower().startswith(('aprovad', 'rejeitad')) else texto
             tipo, msg, _ = rv.montar_resultado({'descricao': desc, 'proposicaoObjeto': (texto or '').split(' — ')[0]},
-                                               _buscador((recebido_em or '')[:10] or _agora().strftime('%Y-%m-%d')))
+                                               _buscador((recebido_em or '')[:10] or _agora().strftime('%Y-%m-%d')),
+                                               nominal=(titulo == rv.TITULO))
             return tipo, msg
         except Exception as e:
             logger.warning(f'[avisos] mensagem de resultado: {e}')
@@ -417,7 +418,7 @@ def registrar_aviso(titulo, texto, mensagem_pronta=None):
     threading.Thread(target=_enviar_push, args=(titulo, texto, novo_id), daemon=True).start()
     try:
         import resultado_votacao
-        if titulo != resultado_votacao.TITULO and resultado_votacao.eh_fim_de_votacao_nominal(titulo, texto):
+        if titulo not in resultado_votacao.TITULOS and resultado_votacao.eh_fim_de_votacao_nominal(titulo, texto):
             resultado_votacao.disparar()
     except Exception as e:
         logger.warning(f'[avisos] busca do resultado da votação não disparou: {e}')
@@ -501,7 +502,7 @@ def em_analise_agora():
 @avisos_bp.route('/api/avisos/resultado/agora', methods=['POST'])
 @login_required
 def resultado_agora():
-    """Botão: procura já, na API, o resultado das votações nominais da última hora ainda não publicadas."""
+    """Botão: procura já, na API, o resultado das votações da última hora ainda não publicadas."""
     import resultado_votacao as rv
     try:
         n = rv.procurar_uma_vez(_agora() - timedelta(minutes=60))
@@ -717,6 +718,7 @@ def init_avisos(app, get_conn, use_postgres):
         whatsapp_envio.init(get_conn)
         import resultado_votacao
         resultado_votacao.init(get_conn)
+        threading.Thread(target=resultado_votacao.corrigir_antigos, daemon=True).start()
         logger.info('✅ Avisos do Infoleg prontos')
         threading.Thread(target=_preencher_antigos, daemon=True).start()
     except Exception as e:

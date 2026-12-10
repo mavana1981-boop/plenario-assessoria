@@ -336,7 +336,7 @@
     try {
       const d = await (await fetch('/api/avisos/resultado/agora', {method:'POST'})).json();
       aviso(!d.ok ? 'Erro ao buscar: ' + (d.erro || '')
-        : d.publicadas ? `${d.publicadas} resultado(s) de votação publicado(s).`
+        : d.publicadas ? `${d.publicadas} resultado(s) de votação nominal publicado(s).`
         : 'Nenhum resultado novo de votação nominal na última hora (a API da Câmara pode levar alguns minutos).');
       buscar();
     } catch(e){ aviso('Erro ao buscar: ' + e.message); }

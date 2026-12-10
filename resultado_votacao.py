@@ -1,10 +1,15 @@
-"""Resultado da votação nominal.
+"""Resultado das votações do Plenário (nominal ou simbólica).
 
 Quando chega do Infoleg o aviso "Votação nominal encerrada", este módulo procura o resultado na API de
 Dados Abertos da Câmara (votações das sessões do dia) e publica um aviso novo, "Resultado da votação
 nominal", já com a mensagem padrão de APROVADO/REJEITADO com os votos SIM/NÃO.
 
 O registro da votação na API pode demorar alguns minutos: tenta a cada 20 s por até 15 min.
+
+Nominal x simbólica: a API lista as duas. Uma votação só é tratada como NOMINAL se foi anunciada antes
+por aviso do Infoleg ("votação nominal..." / "Votação nominal encerrada") — cada anúncio vale para uma
+votação só — ou se a própria API traz o placar (Sim/Não). Sem isso, foi votação SIMBÓLICA: sai como
+"Resultado da votação simbólica", sem linhas de SIM/NÃO.
 """
 import json
 import logging
@@ -24,6 +29,8 @@ _HDR = {'Accept': 'application/json', 'User-Agent': 'PautaPlenario/1.0 (Lideran�
 INTERVALO_S = 20
 PRAZO_S = 15 * 60
 TITULO = 'Resultado da votação nominal'
+TITULO_SIMB = 'Resultado da votação simbólica'
+TITULOS = (TITULO, TITULO_SIMB)
 
 _get_conn = None
 _lock = threading.Lock()
@@ -67,6 +74,105 @@ def _marcar(vid):
         conn.commit()
     finally:
         conn.close()
+
+
+# ─── Anúncios de votação nominal (avisos do Infoleg) ─────────────────────────
+_RE_INICIO_NOMINAL = r'votacao nominal|processo nominal|votacao no painel|painel de votacao'
+JANELA_INICIO_S = 60 * 60   # início anunciado até 1 h antes do registro da votação
+JANELA_FIM_S = 15 * 60      # "encerrada" até 15 min antes/depois do registro
+
+
+def _usados():
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT valor FROM app_config WHERE chave = ?', ('anuncios_nominais_usados',))
+        r = c.fetchone()
+        return set(int(x) for x in json.loads(r[0])) if r and r[0] else set()
+    except Exception:
+        return set()
+    finally:
+        conn.close()
+
+
+def _gravar_usados(usados):
+    lista = sorted(usados)[-500:]
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('DELETE FROM app_config WHERE chave = ?', ('anuncios_nominais_usados',))
+        c.execute('INSERT INTO app_config (chave, valor) VALUES (?, ?)', ('anuncios_nominais_usados', json.dumps(lista)))
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def anuncios_nominais(desde):
+    """Avisos do Infoleg recebidos desde `desde` que anunciam votação nominal: [{id, dh, fim}]."""
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT id, recebido_em, titulo, texto FROM infoleg_avisos WHERE recebido_em >= ? ORDER BY id',
+                  (desde.strftime('%Y-%m-%d %H:%M:%S'),))
+        rows = c.fetchall()
+    except Exception:
+        rows = []
+    finally:
+        conn.close()
+    out = []
+    for aid, rec, tit, txt in rows:
+        if tit in TITULOS or tit == 'Em análise no Plenário':
+            continue
+        dh = _parse_dh(str(rec).replace(' ', 'T'))
+        if not dh:
+            continue
+        fim = eh_fim_de_votacao_nominal(tit, txt)
+        if fim or re.search(_RE_INICIO_NOMINAL, _norm(f'{tit or ""} {txt or ""}')):
+            out.append({'id': int(aid), 'dh': dh, 'fim': fim})
+    return out
+
+
+def reivindicar_anuncio(dh, anuncios, usados):
+    """Há anúncio de votação nominal (ainda não usado) para a votação registrada em `dh`? Se houver, marca
+    como usado o anúncio e o seu par (início ↔ encerrada da mesma votação) e devolve True."""
+    if not dh:
+        return False
+    cands = []
+    for a in anuncios:
+        if a['id'] in usados:
+            continue
+        d = (a['dh'] - dh).total_seconds()
+        if a['fim'] and -JANELA_FIM_S <= d <= JANELA_FIM_S:
+            cands.append((0, abs(d), a))
+        elif not a['fim'] and -JANELA_INICIO_S <= d <= 5 * 60:
+            cands.append((1, abs(d), a))
+    if not cands:
+        return False
+    a = min(cands, key=lambda x: (x[0], x[1]))[2]
+    usados.add(a['id'])
+    # Par da mesma votação: o "encerrada" logo depois do início (ou o início logo antes do "encerrada"),
+    # sem outro anúncio do mesmo tipo no meio.
+    if a['fim']:
+        antes = [b for b in anuncios if b['dh'] <= a['dh'] and b['id'] != a['id']
+                 and (a['dh'] - b['dh']).total_seconds() <= JANELA_INICIO_S]
+        antes.sort(key=lambda b: b['dh'], reverse=True)
+        for b in antes:
+            if b['fim']:
+                break
+            if b['id'] not in usados:
+                usados.add(b['id'])
+                break
+    else:
+        depois = [b for b in anuncios if b['dh'] >= a['dh'] and b['id'] != a['id']
+                  and (b['dh'] - a['dh']).total_seconds() <= JANELA_INICIO_S]
+        depois.sort(key=lambda b: b['dh'])
+        for b in depois:
+            if not b['fim']:
+                break
+            if b['id'] not in usados:
+                usados.add(b['id'])
+                break
+    return True
 
 
 # ─── API ─────────────────────────────────────────────────────────────────────
@@ -113,16 +219,17 @@ def _placar(descricao):
 
 
 # ─── Mensagem ────────────────────────────────────────────────────────────────
-def montar_resultado(v, buscar_item=None):
-    """(tipo, mensagem, texto_do_aviso) a partir de uma votação da API."""
+def montar_resultado(v, buscar_item=None, nominal=True):
+    """(tipo, mensagem, texto_do_aviso) a partir de uma votação da API. `nominal=False`: votação simbólica
+    (mensagem sem SIM/NÃO)."""
     from mensagem_aviso import classificar, extrair_proposicoes, montar, LACUNA
     descricao = ' '.join(str(v.get('descricao') or '').split())
     objeto = str(v.get('proposicaoObjeto') or '').strip()
     aprovada = v.get('aprovacao')
     if aprovada is None:
         aprovada = v.get('aprovado')
-    placar = _placar(descricao)
-    if not placar:
+    placar = _placar(descricao) if nominal else None
+    if nominal and not placar:
         try:
             placar = contar_votos(v.get('id'))
         except Exception as e:
@@ -156,6 +263,8 @@ def montar_resultado(v, buscar_item=None):
     texto_aviso = f'{objeto} — {descricao}' if objeto and objeto not in descricao else descricao
 
     tipo, extras = classificar('Plenário', descricao)
+    if not nominal:
+        return _simbolica(tipo, extras, item, descricao, aprovada, texto_aviso)
     if tipo in ('aprovado_nominal', 'rejeitado_nominal', 'aprovado_simbolico'):
         if aprovada in (1, True):
             tipo = 'aprovado_nominal'
@@ -182,6 +291,30 @@ def montar_resultado(v, buscar_item=None):
     return ('aprovado_nominal' if aprovada in (1, True) else 'rejeitado_nominal'), msg, texto_aviso
 
 
+def _simbolica(tipo, extras, item, descricao, aprovada, texto_aviso):
+    from mensagem_aviso import montar, LACUNA, _neg
+    projeto = (item or {}).get('projeto') or ''
+    ok = aprovada in (1, True)
+    tipo_res = 'aprovado_simbolico' if ok else 'rejeitado_simbolico'
+    if tipo in ('aprovado_nominal', 'rejeitado_nominal', 'aprovado_simbolico'):
+        if ok:
+            return tipo_res, montar('aprovado_simbolico', item, {}), texto_aviso
+        return tipo_res, f'❌ O {_neg(projeto)} foi *REJEITADO SIMBOLICAMENTE*', texto_aviso
+    if tipo == 'resultado_req':
+        if ok:
+            extras['resultado'] = 'aprovado_simbolico'
+            return 'resultado_req', montar('resultado_req', item, extras), texto_aviso
+        return ('resultado_req', f'❌ O Requerimento de {_neg(extras.get("req"))} do {_neg(projeto)} '
+                f'foi *REJEITADO SIMBOLICAMENTE*', texto_aviso)
+    # Emenda / destaque / outros
+    res = 'APROVADO' if ok else ('REJEITADO' if aprovada in (0, False) else LACUNA)
+    frase = re.split(r'[.;]\s', descricao)[0].strip().rstrip('.') if descricao else ''
+    if not re.match(r'(aprovad|rejeitad|mantid|derrubad)', _norm(frase)):
+        frase = f'{frase} — {res}' if frase else res
+    proj = f' — *{projeto}*' if projeto else ''
+    return tipo_res, f'{"✅" if ok else "❌"} *{frase}*{proj}\n_Votação simbólica_', texto_aviso
+
+
 # ─── Busca ───────────────────────────────────────────────────────────────────
 def _eventos():
     import monitor_em_analise as mon
@@ -190,32 +323,79 @@ def _eventos():
 
 
 def procurar_uma_vez(desde):
-    """Publica o resultado das votações registradas depois de `desde`. Devolve quantas publicou."""
+    """Publica o resultado das votações registradas depois de `desde`. Devolve quantas NOMINAIS publicou
+    (as simbólicas também são publicadas, mas não contam: a busca em segundo plano espera as nominais)."""
     import avisos_infoleg as av
     publicadas = 0
     ja = _ja_anunciadas()
     buscar = av._buscador(datetime.now(_BRT).strftime('%Y-%m-%d'))
+    novas = []
     for ev in _eventos():
         try:
             vots = votacoes_do_evento(ev)
         except Exception as e:
             logger.warning(f'[resultado] votações do evento {ev}: {e}')
             continue
-        for v in sorted(vots, key=lambda x: str(x.get('dataHoraRegistro') or '')):
+        for v in vots:
             vid = str(v.get('id') or '')
             dh = _parse_dh(v.get('dataHoraRegistro'))
             if not vid or vid in ja or (dh and dh < desde):
                 continue
-            try:
-                tipo, msg, texto = montar_resultado(v, buscar)
-                av.registrar_aviso(TITULO, texto[:600], mensagem_pronta=(tipo, msg))
+            novas.append((dh, vid, v))
+    if not novas:
+        return 0
+    novas.sort(key=lambda x: str(x[2].get('dataHoraRegistro') or ''))
+
+    # Nominal = anunciada antes pelo Infoleg (cada anúncio vale para uma votação) ou com placar na API.
+    # As que têm placar escolhem primeiro, para uma simbólica vizinha não "roubar" o anúncio.
+    inicio = min((d for d, _, _ in novas if d), default=desde) - timedelta(seconds=JANELA_INICIO_S + 600)
+    anuncios = anuncios_nominais(inicio)
+    usados = _usados()
+    nominal = {}
+    for dh, vid, v in sorted(novas, key=lambda x: 0 if _placar(x[2].get('descricao')) else 1):
+        anunciada = reivindicar_anuncio(dh, anuncios, usados)
+        nominal[vid] = anunciada or bool(_placar(v.get('descricao')))
+    _gravar_usados(usados)
+
+    for dh, vid, v in novas:
+        nom = nominal.get(vid, False)
+        try:
+            tipo, msg, texto = montar_resultado(v, buscar, nominal=nom)
+            av.registrar_aviso(TITULO if nom else TITULO_SIMB, texto[:600], mensagem_pronta=(tipo, msg))
+            if nom:
                 publicadas += 1
-                logger.info(f'[resultado] votação {vid} publicada ({tipo})')
-            except Exception as e:
-                logger.warning(f'[resultado] falha ao publicar votação {vid}: {e}')
-            _marcar(vid)
-            ja.add(vid)
+            logger.info(f'[resultado] votação {vid} publicada ({"nominal" if nom else "simbólica"}, {tipo})')
+        except Exception as e:
+            logger.warning(f'[resultado] falha ao publicar votação {vid}: {e}')
+        _marcar(vid)
+        ja.add(vid)
     return publicadas
+
+
+def corrigir_antigos():
+    """Uma vez: avisos já publicados como "nominal" sem placar na descrição eram simbólicos."""
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT valor FROM app_config WHERE chave = ?', ('resultado_simb_corrigido',))
+        if c.fetchone():
+            return
+        c.execute('SELECT id, texto FROM infoleg_avisos WHERE titulo = ?', (TITULO,))
+        rows = c.fetchall()
+        for aid, txt in rows:
+            if _placar(txt):
+                continue
+            desc = txt.split(' — ', 1)[1] if ' — ' in (txt or '') and not _norm(txt).startswith(('aprovad', 'rejeitad')) else txt
+            obj = (txt or '').split(' — ')[0] if desc != txt else ''
+            tipo, msg, _ = montar_resultado({'descricao': desc, 'proposicaoObjeto': obj}, None, nominal=False)
+            c.execute('UPDATE infoleg_avisos SET titulo = ?, mensagem = ?, tipo_msg = ? WHERE id = ?',
+                      (TITULO_SIMB, msg, tipo, aid))
+        c.execute('INSERT INTO app_config (chave, valor) VALUES (?, ?)', ('resultado_simb_corrigido', '1'))
+        conn.commit()
+    except Exception as e:
+        logger.warning(f'[resultado] correção dos simbólicos antigos falhou: {e}')
+    finally:
+        conn.close()
 
 
 def _laco():

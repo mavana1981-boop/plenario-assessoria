@@ -46,6 +46,7 @@ def test_procurar(tmp_path, monkeypatch):
     av._criar_tabelas(); av._enviar_push = lambda *a: None
     rv.init(gc)
     agora = datetime.now(rv._BRT)
+    av.registrar_aviso('Infoleg', 'Plenário: Votação nominal encerrada - SUBSTITUTIVO OFERECIDO PELO RELATOR')
     vot = [{'id': '9', 'dataHoraRegistro': agora.strftime('%Y-%m-%dT%H:%M:%S'), 'proposicaoObjeto': 'PL 6155/2026',
             'aprovacao': 1, 'descricao': 'Aprovado o Substitutivo. Sim: 301; não: 120; total: 421.'},
            {'id': '8', 'dataHoraRegistro': (agora - timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%S'),
@@ -55,7 +56,7 @@ def test_procurar(tmp_path, monkeypatch):
     assert rv.procurar_uma_vez(agora - timedelta(minutes=10)) == 1
     assert rv.procurar_uma_vez(agora - timedelta(minutes=10)) == 0   # não repete
     c = gc()
-    rows = c.execute("SELECT titulo, tipo_msg, mensagem FROM infoleg_avisos").fetchall()
+    rows = c.execute("SELECT titulo, tipo_msg, mensagem FROM infoleg_avisos WHERE titulo LIKE 'Resultado%'").fetchall()
     assert rows == [('Resultado da votação nominal', 'aprovado_nominal',
                      '✅ O *Substitutivo ao PL 6155/2026* foi *APROVADO*\n*SIM*: 301 votos\n*NÃO*: 120 votos')]
 
@@ -73,3 +74,81 @@ def test_extrair_extenso():
     from mensagem_aviso import extrair_proposicoes
     assert extrair_proposicoes('Projeto de Lei Complementar nº 131, de 2026 e PL 1/2025') == [('PLP', '131', '2026'), ('PL', '1', '2025')]
     assert extrair_proposicoes('Medida Provisória nº 1.300/2025') == [('MPV', '1300', '2025')]
+
+
+def _db(tmp_path):
+    import avisos_infoleg as av
+    db = str(tmp_path / 't.db'); gc = lambda: sqlite3.connect(db)
+    c = gc()
+    c.execute('CREATE TABLE pauta_cache_db (evento_id INTEGER PRIMARY KEY, json_pauta TEXT, last_updated TEXT, last_saved_by TEXT)')
+    c.execute('CREATE TABLE notas (item_key TEXT PRIMARY KEY, orientacao TEXT)')
+    c.execute('CREATE TABLE resumos_ia (evento_id INTEGER, id_proposicao TEXT, resumo TEXT)')
+    c.commit(); c.close()
+    av._get_conn, av._use_pg = gc, False
+    av._criar_tabelas(); av._enviar_push = lambda *a: None
+    rv.init(gc)
+    rv.disparar = lambda *a: None
+    return av, gc
+
+
+def test_sem_anuncio_eh_simbolica(tmp_path, monkeypatch):
+    """Votação sem anúncio de nominal no Infoleg (e sem placar na API) é simbólica."""
+    from datetime import datetime, timedelta
+    av, gc = _db(tmp_path)
+    agora = datetime.now(rv._BRT)
+    av.registrar_aviso('Infoleg', 'Plenário: Votação nominal encerrada - SUBSTITUTIVO')
+    h = lambda s: (agora + timedelta(seconds=s)).strftime('%Y-%m-%dT%H:%M:%S')
+    vot = [{'id': '20', 'dataHoraRegistro': h(0), 'aprovacao': 1,
+            'descricao': 'Aprovado o Substitutivo ao Projeto de Lei nº 6.155, de 2026. Sim: 361; Não: 122; Total: 485.'},
+           {'id': '21', 'dataHoraRegistro': h(1), 'aprovacao': 0, 'proposicaoObjeto': 'PL 6155/2026',
+            'descricao': 'Rejeitadas as Emendas ao Substitutivo.'},
+           {'id': '22', 'dataHoraRegistro': h(2), 'aprovacao': 0, 'proposicaoObjeto': 'PL 6155/2026',
+            'descricao': 'Rejeitada a Emenda nº 11.'}]
+    monkeypatch.setattr(rv, '_eventos', lambda: ['1'])
+    monkeypatch.setattr(rv, 'votacoes_do_evento', lambda ev: vot)
+    monkeypatch.setattr(rv, 'contar_votos', lambda vid: (_ for _ in ()).throw(AssertionError('não conta simbólica')))
+    assert rv.procurar_uma_vez(agora - timedelta(minutes=10)) == 1
+    rows = gc().execute("SELECT titulo, tipo_msg, mensagem FROM infoleg_avisos WHERE titulo LIKE 'Resultado%' ORDER BY id").fetchall()
+    assert rows[0][0] == 'Resultado da votação nominal'
+    assert rows[1] == ('Resultado da votação simbólica', 'rejeitado_simbolico',
+                       '❌ *Rejeitadas as Emendas ao Substitutivo* — *PL 6155/2026*\n_Votação simbólica_')
+    assert rows[2][0] == 'Resultado da votação simbólica' and 'SIM' not in rows[2][2]
+
+
+def test_anuncio_vale_para_uma_votacao(tmp_path, monkeypatch):
+    """O anúncio de início e o "encerrada" da mesma votação contam uma vez só; sem placar, vale o anúncio."""
+    from datetime import datetime, timedelta
+    av, gc = _db(tmp_path)
+    agora = datetime.now(rv._BRT)
+    av.registrar_aviso('Infoleg', 'Plenário: Em votação nominal a Emenda nº 3')
+    av.registrar_aviso('Infoleg', 'Plenário: Votação nominal encerrada às 22:20')
+    h = lambda s: (agora + timedelta(seconds=s)).strftime('%Y-%m-%dT%H:%M:%S')
+    vot = [{'id': '30', 'dataHoraRegistro': h(0), 'aprovacao': 0, 'descricao': 'Rejeitada a Emenda nº 3.'},
+           {'id': '31', 'dataHoraRegistro': h(5), 'aprovacao': 0, 'descricao': 'Rejeitada a Emenda nº 4.'}]
+    monkeypatch.setattr(rv, '_eventos', lambda: ['1'])
+    monkeypatch.setattr(rv, 'votacoes_do_evento', lambda ev: vot)
+    monkeypatch.setattr(rv, 'contar_votos', lambda vid: {'sim': '100', 'nao': '300', 'abs': ''})
+    assert rv.procurar_uma_vez(agora - timedelta(minutes=10)) == 1
+    rows = gc().execute("SELECT titulo, mensagem FROM infoleg_avisos WHERE titulo LIKE 'Resultado%' ORDER BY id").fetchall()
+    assert rows[0][0] == 'Resultado da votação nominal' and '*NÃO*: 300 votos' in rows[0][1]
+    assert rows[1][0] == 'Resultado da votação simbólica'
+
+
+def test_simbolica_mensagens():
+    v = {'id': '1', 'aprovacao': 1, 'descricao': 'Aprovado o Substitutivo ao Projeto de Lei nº 6.155, de 2026.'}
+    tipo, msg, _ = rv.montar_resultado(v, busca, nominal=False)
+    assert tipo == 'aprovado_simbolico' and 'APROVADO SIMBOLICAMENTE' in msg and 'SIM*' not in msg
+    v = {'id': '2', 'proposicaoObjeto': 'REQ 1/2026 => PL 6147/2026', 'aprovacao': 0,
+         'descricao': 'Rejeitado o Requerimento de Urgência.'}
+    tipo, msg, _ = rv.montar_resultado(v, None, nominal=False)
+    assert tipo == 'resultado_req' and msg.endswith('foi *REJEITADO SIMBOLICAMENTE*')
+
+
+def test_corrigir_antigos(tmp_path):
+    av, gc = _db(tmp_path)
+    av.registrar_aviso(rv.TITULO, 'Rejeitada a Emenda nº 31.', mensagem_pronta=('rejeitado_nominal', 'x'))
+    av.registrar_aviso(rv.TITULO, 'Aprovado o Substitutivo. Sim: 1; Não: 2.', mensagem_pronta=('aprovado_nominal', 'y'))
+    rv.corrigir_antigos()
+    rows = gc().execute('SELECT titulo, mensagem FROM infoleg_avisos ORDER BY id').fetchall()
+    assert rows[0] == (rv.TITULO_SIMB, '❌ *Rejeitada a Emenda nº 31* — *_____*\n_Votação simbólica_'.replace(' — *_____*', ''))
+    assert rows[1] == (rv.TITULO, 'y')

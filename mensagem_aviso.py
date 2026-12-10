@@ -274,7 +274,8 @@ VERSAO = '2'  # mude quando o reconhecimento mudar: os avisos do log são refeit
 
 ROTULOS = {
     'apresentacao': 'Apresentação', 'votacao': 'Votação nominal', 'aprovado_simbolico': 'Aprovado simbolicamente',
-    'aprovado_nominal': 'Aprovado (nominal)', 'rejeitado_nominal': 'Rejeitado', 'resultado_req': 'Resultado de requerimento',
+    'aprovado_nominal': 'Aprovado (nominal)', 'rejeitado_nominal': 'Rejeitado',
+    'rejeitado_simbolico': 'Rejeitado simbolicamente', 'resultado_req': 'Resultado de requerimento',
     'iniciada': 'Iniciada a Ordem do Dia', 'encerrada_ordem': 'Encerrada a Ordem do Dia',
     'encerrada_sessao': 'Encerrada a sessão',
 }
