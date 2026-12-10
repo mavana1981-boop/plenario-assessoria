@@ -303,8 +303,7 @@ def _mensagem_para(titulo, texto, recebido_em):
     if titulo in ('Resultado da votação nominal', 'Resultado da votação simbólica'):
         try:
             import resultado_votacao as rv
-            desc = texto.split(' — ', 1)[1] if ' — ' in (texto or '') and not (texto or '').lower().startswith(('aprovad', 'rejeitad')) else texto
-            tipo, msg, _ = rv.montar_resultado({'descricao': desc, 'proposicaoObjeto': (texto or '').split(' — ')[0]},
+            tipo, msg, _ = rv.montar_resultado(rv.v_do_texto(texto),
                                                _buscador((recebido_em or '')[:10] or _agora().strftime('%Y-%m-%d')),
                                                nominal=(titulo == rv.TITULO),
                                                prop_padrao=rv.prop_anterior(recebido_em or _agora().strftime('%Y-%m-%d %H:%M:%S')))
@@ -720,7 +719,10 @@ def init_avisos(app, get_conn, use_postgres):
         whatsapp_envio.init(get_conn)
         import resultado_votacao
         resultado_votacao.init(get_conn)
-        threading.Thread(target=resultado_votacao.corrigir_antigos, daemon=True).start()
+        def _correcoes():
+            resultado_votacao.corrigir_antigos()
+            resultado_votacao.completar_destaques_0912()
+        threading.Thread(target=_correcoes, daemon=True).start()
         logger.info('✅ Avisos do Infoleg prontos')
         threading.Thread(target=_preencher_antigos, daemon=True).start()
     except Exception as e:

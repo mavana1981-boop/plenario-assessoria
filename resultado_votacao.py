@@ -188,9 +188,62 @@ def _parse_dh(s):
 
 def votacoes_do_evento(evento_id):
     r = requests.get(f'{API}/votacoes', headers=_HDR, timeout=15,
-                     params={'idEvento': evento_id, 'ordem': 'DESC', 'ordenarPor': 'dataHoraRegistro', 'itens': 10})
+                     params={'idEvento': evento_id, 'ordem': 'DESC', 'ordenarPor': 'dataHoraRegistro', 'itens': 50})
     r.raise_for_status()
     return r.json().get('dados') or []
+
+
+def detalhe_votacao(vid):
+    """Detalhe da votação: traz "descUltimaAberturaVotacao" (ex.: "Votação do DTQ 4 (PL): Destaque para Votação
+    em Separado do artigo 35 ...") e "proposicoesAfetadas"."""
+    r = requests.get(f'{API}/votacoes/{vid}', headers=_HDR, timeout=20)
+    r.raise_for_status()
+    return r.json().get('dados') or {}
+
+
+def _completar(v):
+    """Junta à votação da lista os campos do detalhe (abertura da votação e proposição afetada)."""
+    if v.get('descUltimaAberturaVotacao') is not None or not v.get('id'):
+        return v
+    try:
+        d = detalhe_votacao(v['id'])
+        for k in ('descUltimaAberturaVotacao', 'proposicoesAfetadas'):
+            if d.get(k) and not v.get(k):
+                v[k] = d[k]
+        if v.get('aprovacao') is None and d.get('aprovacao') is not None:
+            v['aprovacao'] = d['aprovacao']
+    except Exception as e:
+        logger.warning(f'[resultado] detalhe da votação {v.get("id")}: {e}')
+    return v
+
+
+def destaque(abertura):
+    """("4", "PL", "DVS do artigo 35 do substitutivo") a partir da abertura da votação; None se não for destaque."""
+    a = ' '.join(str(abertura or '').split())
+    m = re.search(r'\bDTQ\s*n?[º°o.]*\s*(\d+)\s*(?:\(([^)]*)\))?\s*:?\s*(.*)', a, re.I)
+    if not m:
+        return None
+    num, partido, obj = m.group(1), (m.group(2) or '').strip(), m.group(3)
+    partido = re.sub(r'^Fdr\.?\s*', 'Federação ', partido)
+    obj = re.sub(r'\s*\(\d+\s*,\s*[IVX]+\)\.?\s*$', '', obj)           # "(161, I)"
+    obj = re.sub(r',?\s*(?:apresentad[oa]|oferecid[oa])\s+(?:ao|à|a)\s+\S+\s+\d+/\d+\.?$', '', obj, flags=re.I)
+    obj = re.sub(r',\s*do\s+(substitutivo)\s*$', r' do \1', obj, flags=re.I)
+    obj = re.sub(r'^destaque para vota[cç][aã]o em separado\s+', 'DVS ', obj, flags=re.I)
+    obj = re.sub(r'^destaque (?:de|da|do)\s+', '', obj, flags=re.I)
+    obj = obj.strip(' .,')
+    return num, partido, obj
+
+
+def v_do_texto(texto):
+    """Reconstrói a votação a partir do texto gravado no aviso ("objeto — descrição [abertura]")."""
+    texto = texto or ''
+    abertura = ''
+    m = re.search(r'\s*\[(Vota[cç][aã]o d[oa].*)\]\s*$', texto)
+    if m:
+        abertura, texto = m.group(1), texto[:m.start()]
+    desc = texto.split(' — ', 1)[1] if ' — ' in texto and not _norm(texto).startswith(('aprovad', 'rejeitad', 'mantid')) else texto
+    obj = texto.split(' — ')[0] if desc != texto else ''
+    return {'descricao': desc, 'proposicaoObjeto': obj, 'descUltimaAberturaVotacao': abertura}
 
 
 def contar_votos(vid):
@@ -222,19 +275,27 @@ def _placar(descricao):
 
 
 # ─── Mensagem ────────────────────────────────────────────────────────────────
-def _frase(descricao, aprovada):
-    """(frase, aprovada) do objeto votado. Destaque (DVS/DTQ): "Mantido o texto" = destaque rejeitado."""
+def _frase(descricao, aprovada, dtq=None):
+    """(frase, aprovada, linha_extra) do objeto votado. Destaque (DVS/DTQ): "Mantido o texto" = destaque
+    rejeitado. `dtq` = (número, partido, objeto) da abertura da votação, quando é destaque."""
     from mensagem_aviso import LACUNA
     n = _norm(descricao)
+    nome = 'Destaque'
+    extra = ''
+    if dtq:
+        num, partido, obj = dtq
+        nome = f'Destaque nº {num}' + (f' ({partido})' if partido else '')
     if re.match(r'\s*mantid[oa]s? o(s)? (texto|dispositivo)', n):
-        return 'Destaque rejeitado — mantido o texto', False
+        return f'{nome} rejeitado — mantido o texto', False, (f'_{dtq[2]}_' if dtq and dtq[2] else '')
     if re.match(r'\s*(suprimid|retirad|excluid)[oa]s? o(s)? (texto|dispositivo)', n):
-        return 'Destaque aprovado — retirado o texto', True
+        return f'{nome} aprovado — retirado o texto', True, (f'_{dtq[2]}_' if dtq and dtq[2] else '')
+    if dtq:
+        extra = f'_{nome}_'
     res = 'APROVADO' if aprovada in (1, True) else ('REJEITADO' if aprovada in (0, False) else LACUNA)
     frase = re.split(r'[.;]\s', descricao)[0].strip().rstrip('.') if descricao else ''
     if not re.match(r'(aprovad|rejeitad|mantid|derrubad)', _norm(frase)):
         frase = f'{frase} — {res}' if frase else res
-    return frase, aprovada
+    return frase, aprovada, extra
 
 
 def montar_resultado(v, buscar_item=None, nominal=True, prop_padrao=None):
@@ -260,6 +321,11 @@ def montar_resultado(v, buscar_item=None, nominal=True, prop_padrao=None):
     # Proposição da mensagem: o objeto da votação (ou o que vier na descrição)
     props = extrair_proposicoes(objeto) or extrair_proposicoes(descricao)
     props = [p for p in props if p[0] != 'REQ'] or props
+    if not props:
+        for pa in v.get('proposicoesAfetadas') or []:
+            if pa.get('siglaTipo') and pa.get('numero') and pa.get('ano'):
+                props = [(str(pa['siglaTipo']).upper(), str(pa['numero']), str(pa['ano']))]
+                break
     if not props and prop_padrao:   # destaque sem proposição na descrição: a da votação vizinha
         props = [tuple(prop_padrao)]
     item = None
@@ -281,10 +347,13 @@ def montar_resultado(v, buscar_item=None, nominal=True, prop_padrao=None):
             rot = rot[0].upper() + rot[1:]
             item['projeto'] = f'{rot} ao {sigla} {num}/{ano}'
     texto_aviso = f'{objeto} — {descricao}' if objeto and objeto not in descricao else descricao
+    dtq = destaque(v.get('descUltimaAberturaVotacao'))
+    if dtq:
+        texto_aviso += f' [{" ".join(str(v["descUltimaAberturaVotacao"]).split())}]'
 
     tipo, extras = classificar('Plenário', descricao)
     if not nominal:
-        return _simbolica(tipo, extras, item, descricao, aprovada, texto_aviso)
+        return _simbolica(tipo, extras, item, descricao, aprovada, texto_aviso, dtq)
     if tipo in ('aprovado_nominal', 'rejeitado_nominal', 'aprovado_simbolico'):
         if aprovada in (1, True):
             tipo = 'aprovado_nominal'
@@ -299,16 +368,16 @@ def montar_resultado(v, buscar_item=None, nominal=True, prop_padrao=None):
         return tipo, montar(tipo, item, extras), texto_aviso
 
     # Emenda / destaque / outros: mesmo formato, com o objeto votado
-    frase, aprovada = _frase(descricao, aprovada)
+    frase, aprovada, extra = _frase(descricao, aprovada, dtq)
     emoji = '✅' if aprovada in (1, True) else '❌'
     proj = f' — *{item["projeto"]}*' if item and item.get('projeto') else ''
     linha_abs = f'\n*Abstenção*: {placar["abs"]} votos' if placar.get('abs') else ''
-    msg = (f'{emoji} *{frase}*{proj}'
+    msg = (f'{emoji} *{frase}*{proj}' + (f'\n{extra}' if extra else '') +
            f'\n*SIM*: {placar.get("sim") or LACUNA} votos\n*NÃO*: {placar.get("nao") or LACUNA} votos{linha_abs}')
     return ('aprovado_nominal' if aprovada in (1, True) else 'rejeitado_nominal'), msg, texto_aviso
 
 
-def _simbolica(tipo, extras, item, descricao, aprovada, texto_aviso):
+def _simbolica(tipo, extras, item, descricao, aprovada, texto_aviso, dtq=None):
     from mensagem_aviso import montar, LACUNA, _neg
     projeto = (item or {}).get('projeto') or ''
     ok = aprovada in (1, True)
@@ -324,11 +393,12 @@ def _simbolica(tipo, extras, item, descricao, aprovada, texto_aviso):
         return ('resultado_req', f'❌ O Requerimento de {_neg(extras.get("req"))} do {_neg(projeto)} '
                 f'foi *REJEITADO SIMBOLICAMENTE*', texto_aviso)
     # Emenda / destaque / outros
-    frase, aprovada = _frase(descricao, aprovada)
+    frase, aprovada, extra = _frase(descricao, aprovada, dtq)
     ok = aprovada in (1, True)
     tipo_res = 'aprovado_simbolico' if ok else 'rejeitado_simbolico'
     proj = f' — *{projeto}*' if projeto else ''
-    return tipo_res, f'{"✅" if ok else "❌"} *{frase}*{proj}\n_Votação simbólica_', texto_aviso
+    extra = f'\n{extra}' if extra else ''
+    return tipo_res, f'{"✅" if ok else "❌"} *{frase}*{proj}{extra}\n_Votação simbólica_', texto_aviso
 
 
 # ─── Busca ───────────────────────────────────────────────────────────────────
@@ -338,7 +408,16 @@ def _eventos():
     return mon._eventos_ativos()
 
 
+_lock_procura = threading.Lock()
+
+
 def procurar_uma_vez(desde):
+    """Uma procura por vez (laço em segundo plano e botão "Buscar resultado" não publicam em dobro)."""
+    with _lock_procura:
+        return _procurar(desde)
+
+
+def _procurar(desde):
     """Publica o resultado das votações registradas depois de `desde`. Devolve quantas NOMINAIS publicou
     (as simbólicas também são publicadas, mas não contam: a busca em segundo plano espera as nominais)."""
     import avisos_infoleg as av
@@ -371,7 +450,7 @@ def procurar_uma_vez(desde):
             dh = _parse_dh(v.get('dataHoraRegistro'))
             if not vid or vid in ja or (dh and dh < desde):
                 continue
-            novas.append((dh, vid, v))
+            novas.append((dh, vid, _completar(v)))
     if not novas:
         return 0
     novas.sort(key=lambda x: str(x[2].get('dataHoraRegistro') or ''))
@@ -437,9 +516,7 @@ def corrigir_antigos():
         for aid, txt, rec in rows:
             if _placar(txt):
                 continue
-            desc = txt.split(' — ', 1)[1] if ' — ' in (txt or '') and not _norm(txt).startswith(('aprovad', 'rejeitad')) else txt
-            obj = (txt or '').split(' — ')[0] if desc != txt else ''
-            tipo, msg, _ = montar_resultado({'descricao': desc, 'proposicaoObjeto': obj}, None, nominal=False,
+            tipo, msg, _ = montar_resultado(v_do_texto(txt), None, nominal=False,
                                             prop_padrao=prop_anterior(rec, aid))
             c.execute('UPDATE infoleg_avisos SET titulo = ?, mensagem = ?, tipo_msg = ? WHERE id = ?',
                       (TITULO_SIMB, msg, tipo, aid))
@@ -456,6 +533,51 @@ def corrigir_antigos():
         logger.warning(f'[resultado] correção dos simbólicos antigos falhou: {e}')
     finally:
         conn.close()
+
+
+def completar_destaques_0912():
+    """Uma vez: os resultados do PL 6155/2026 de 09/12 ganham número e partido do destaque (detalhe da API)."""
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT valor FROM app_config WHERE chave = ?', ('destaques_0912',))
+        if c.fetchone():
+            return
+        c.execute('INSERT INTO app_config (chave, valor) VALUES (?, ?)', ('destaques_0912', '1'))
+        conn.commit()
+        c.execute("SELECT id, titulo, texto, recebido_em FROM infoleg_avisos WHERE titulo IN (?, ?) "
+                  "AND recebido_em >= '2026-12-09' AND recebido_em < '2026-12-10 06:00' ORDER BY id", TITULOS)
+        avisos = [list(r) for r in c.fetchall()]
+    finally:
+        conn.close()
+    try:
+        r = requests.get(f'{API}/proposicoes/2662639/votacoes', headers=_HDR, timeout=20)
+        r.raise_for_status()
+        vots = sorted((x for x in r.json().get('dados') or [] if str(x.get('dataHoraRegistro', '')).startswith('2026-12-09')),
+                      key=lambda x: str(x.get('dataHoraRegistro')))
+        usados = set()
+        for v in vots:
+            _completar(v)
+            if not destaque(v.get('descUltimaAberturaVotacao')):
+                continue
+            desc = ' '.join(str(v.get('descricao') or '').split())
+            alvo = next((a for a in avisos if a[0] not in usados and '[' not in (a[2] or '')
+                         and v_do_texto(a[2])['descricao'].strip() == desc), None)
+            if not alvo:
+                continue
+            usados.add(alvo[0])
+            tipo, msg, texto = montar_resultado(v, None, nominal=(alvo[1] == TITULO))
+            conn = _get_conn()
+            c = conn.cursor()
+            try:
+                c.execute('UPDATE infoleg_avisos SET texto = ?, mensagem = ?, tipo_msg = ? WHERE id = ?',
+                          (texto[:600], msg, tipo, alvo[0]))
+                conn.commit()
+            finally:
+                conn.close()
+        logger.info(f'[resultado] destaques de 09/12 completados: {len(usados)}')
+    except Exception as e:
+        logger.warning(f'[resultado] completar destaques de 09/12 falhou: {e}')
 
 
 def _laco():

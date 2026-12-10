@@ -1,6 +1,7 @@
 import sys, os, json, sqlite3
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import resultado_votacao as rv
+rv.detalhe_votacao = lambda vid: {}
 from mensagem_aviso import gerar_mensagem
 
 ITEM = {'projeto': 'PL 6155/2026', 'resumo': 'Cria a CIDE-Digital'}
@@ -45,6 +46,7 @@ def test_procurar(tmp_path, monkeypatch):
     av._get_conn, av._use_pg = gc, False
     av._criar_tabelas(); av._enviar_push = lambda *a: None
     rv.init(gc)
+    monkeypatch.setattr(rv, 'disparar', lambda *a: None)
     agora = datetime.now(rv._BRT)
     av.registrar_aviso('Infoleg', 'Plenário: Votação nominal encerrada - SUBSTITUTIVO OFERECIDO PELO RELATOR')
     vot = [{'id': '9', 'dataHoraRegistro': agora.strftime('%Y-%m-%dT%H:%M:%S'), 'proposicaoObjeto': 'PL 6155/2026',
@@ -184,3 +186,23 @@ def test_inicio_de_votacao_ja_encerrada_nao_vale(tmp_path, monkeypatch):
     rows = gc().execute("SELECT titulo, mensagem FROM infoleg_avisos WHERE titulo LIKE 'Resultado%' ORDER BY id").fetchall()
     assert [r[0] for r in rows] == [rv.TITULO, rv.TITULO_SIMB, rv.TITULO_SIMB]
     assert rows[1][1] == '❌ *Destaque rejeitado — mantido o texto* — *PL 6155/2026*\n_Votação simbólica_'
+
+
+ABERT = ('Votação do DTQ 7 (Fdr PSOL-REDE): Destaque para Votação em Separado do Capítulo II do Substitutivo, '
+         'apresentado ao PL 6155/2026. (161, I)')
+
+def test_destaque_numero_partido():
+    assert rv.destaque(ABERT) == ('7', 'Federação PSOL-REDE', 'DVS do Capítulo II do Substitutivo')
+    assert rv.destaque('Votação do DTQ 5 (PL): Destaque de Emenda n. 31. (161, II)') == ('5', 'PL', 'Emenda n. 31')
+    assert rv.destaque('Votação do Substitutivo') is None
+    v = {'id': '', 'aprovacao': None, 'descricao': 'Mantido o texto.', 'descUltimaAberturaVotacao': ABERT,
+         'proposicoesAfetadas': [{'siglaTipo': 'PL', 'numero': 6155, 'ano': 2026}]}
+    tipo, msg, texto = rv.montar_resultado(v, None, nominal=False)
+    assert msg == ('❌ *Destaque nº 7 (Federação PSOL-REDE) rejeitado — mantido o texto* — *PL 6155/2026*\n'
+                   '_DVS do Capítulo II do Substitutivo_\n_Votação simbólica_')
+    # regerar a partir do texto gravado dá a mesma mensagem
+    assert rv.montar_resultado(rv.v_do_texto(texto), None, nominal=False, prop_padrao=('PL', '6155', '2026'))[1] == msg
+    v = {'id': '', 'aprovacao': 0, 'descricao': 'Rejeitada a Emenda nº 31.',
+         'descUltimaAberturaVotacao': 'Votação do DTQ 5 (PL): Destaque de Emenda n. 31. (161, II)'}
+    msg = rv.montar_resultado(v, busca, nominal=False, prop_padrao=('PL', '6155', '2026'))[1]
+    assert msg == '❌ *Rejeitada a Emenda nº 31* — *PL 6155/2026*\n_Destaque nº 5 (PL)_\n_Votação simbólica_'
