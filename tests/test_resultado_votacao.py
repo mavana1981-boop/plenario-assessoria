@@ -152,3 +152,35 @@ def test_corrigir_antigos(tmp_path):
     rows = gc().execute('SELECT titulo, mensagem FROM infoleg_avisos ORDER BY id').fetchall()
     assert rows[0] == (rv.TITULO_SIMB, '❌ *Rejeitada a Emenda nº 31* — *_____*\n_Votação simbólica_'.replace(' — *_____*', ''))
     assert rows[1] == (rv.TITULO, 'y')
+
+
+def test_destaque_mantido_o_texto():
+    v = {'id': '7', 'aprovacao': 0, 'descricao': 'Mantido o texto.'}
+    tipo, msg, _ = rv.montar_resultado(v, None, nominal=False, prop_padrao=('PL', '6155', '2026'))
+    assert tipo == 'rejeitado_simbolico'
+    assert msg == '❌ *Destaque rejeitado — mantido o texto* — *PL 6155/2026*\n_Votação simbólica_'
+    tipo, msg, _ = rv.montar_resultado({'id': '', 'aprovacao': None, 'descricao': 'Mantido o texto. Sim: 200; Não: 250.'}, None)
+    assert msg.startswith('❌ *Destaque rejeitado — mantido o texto*') and '*SIM*: 200 votos' in msg
+
+
+def test_inicio_de_votacao_ja_encerrada_nao_vale(tmp_path, monkeypatch):
+    """Anúncio de uma nominal que já terminou (início + encerrada 30 min antes) não serve para a votação seguinte."""
+    from datetime import datetime, timedelta
+    av, gc = _db(tmp_path)
+    agora = datetime.now(rv._BRT)
+    c = gc()
+    for dt, txt in ((-35, 'Plenário: Em votação nominal o Substitutivo'), (-30, 'Plenário: Votação nominal encerrada')):
+        c.execute('INSERT INTO infoleg_avisos (recebido_em, titulo, texto, hash) VALUES (?, ?, ?, ?)',
+                  ((agora + timedelta(minutes=dt)).strftime('%Y-%m-%d %H:%M:%S'), 'Infoleg', txt, txt))
+    c.commit(); c.close()
+    h = lambda m: (agora + timedelta(minutes=m)).strftime('%Y-%m-%dT%H:%M:%S')
+    vot = [{'id': '40', 'dataHoraRegistro': h(-30), 'aprovacao': 1, 'proposicaoObjeto': 'PL 6155/2026',
+            'descricao': 'Aprovado o Substitutivo. Sim: 361; Não: 122.'},
+           {'id': '41', 'dataHoraRegistro': h(0), 'aprovacao': 0, 'descricao': 'Mantido o texto.'},
+           {'id': '42', 'dataHoraRegistro': h(0), 'aprovacao': 0, 'descricao': 'Mantido o texto.'}]
+    monkeypatch.setattr(rv, '_eventos', lambda: ['1'])
+    monkeypatch.setattr(rv, 'votacoes_do_evento', lambda ev: vot)
+    assert rv.procurar_uma_vez(agora - timedelta(hours=1)) == 1
+    rows = gc().execute("SELECT titulo, mensagem FROM infoleg_avisos WHERE titulo LIKE 'Resultado%' ORDER BY id").fetchall()
+    assert [r[0] for r in rows] == [rv.TITULO, rv.TITULO_SIMB, rv.TITULO_SIMB]
+    assert rows[1][1] == '❌ *Destaque rejeitado — mantido o texto* — *PL 6155/2026*\n_Votação simbólica_'

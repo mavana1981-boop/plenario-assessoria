@@ -78,7 +78,7 @@ def _marcar(vid):
 
 # ─── Anúncios de votação nominal (avisos do Infoleg) ─────────────────────────
 _RE_INICIO_NOMINAL = r'votacao nominal|processo nominal|votacao no painel|painel de votacao'
-JANELA_INICIO_S = 60 * 60   # início anunciado até 1 h antes do registro da votação
+JANELA_INICIO_S = 40 * 60   # início anunciado até 40 min antes do registro da votação
 JANELA_FIM_S = 15 * 60      # "encerrada" até 15 min antes/depois do registro
 
 
@@ -145,6 +145,9 @@ def reivindicar_anuncio(dh, anuncios, usados):
         if a['fim'] and -JANELA_FIM_S <= d <= JANELA_FIM_S:
             cands.append((0, abs(d), a))
         elif not a['fim'] and -JANELA_INICIO_S <= d <= 5 * 60:
+            # Início seguido de "encerrada" bem antes desta votação: era de outra votação, já terminada.
+            if any(b['fim'] and a['dh'] <= b['dh'] < dh - timedelta(seconds=JANELA_FIM_S) for b in anuncios):
+                continue
             cands.append((1, abs(d), a))
     if not cands:
         return False
@@ -219,7 +222,22 @@ def _placar(descricao):
 
 
 # ─── Mensagem ────────────────────────────────────────────────────────────────
-def montar_resultado(v, buscar_item=None, nominal=True):
+def _frase(descricao, aprovada):
+    """(frase, aprovada) do objeto votado. Destaque (DVS/DTQ): "Mantido o texto" = destaque rejeitado."""
+    from mensagem_aviso import LACUNA
+    n = _norm(descricao)
+    if re.match(r'\s*mantid[oa]s? o(s)? (texto|dispositivo)', n):
+        return 'Destaque rejeitado — mantido o texto', False
+    if re.match(r'\s*(suprimid|retirad|excluid)[oa]s? o(s)? (texto|dispositivo)', n):
+        return 'Destaque aprovado — retirado o texto', True
+    res = 'APROVADO' if aprovada in (1, True) else ('REJEITADO' if aprovada in (0, False) else LACUNA)
+    frase = re.split(r'[.;]\s', descricao)[0].strip().rstrip('.') if descricao else ''
+    if not re.match(r'(aprovad|rejeitad|mantid|derrubad)', _norm(frase)):
+        frase = f'{frase} — {res}' if frase else res
+    return frase, aprovada
+
+
+def montar_resultado(v, buscar_item=None, nominal=True, prop_padrao=None):
     """(tipo, mensagem, texto_do_aviso) a partir de uma votação da API. `nominal=False`: votação simbólica
     (mensagem sem SIM/NÃO)."""
     from mensagem_aviso import classificar, extrair_proposicoes, montar, LACUNA
@@ -229,7 +247,7 @@ def montar_resultado(v, buscar_item=None, nominal=True):
     if aprovada is None:
         aprovada = v.get('aprovado')
     placar = _placar(descricao) if nominal else None
-    if nominal and not placar:
+    if nominal and not placar and v.get('id'):
         try:
             placar = contar_votos(v.get('id'))
         except Exception as e:
@@ -242,6 +260,8 @@ def montar_resultado(v, buscar_item=None, nominal=True):
     # Proposição da mensagem: o objeto da votação (ou o que vier na descrição)
     props = extrair_proposicoes(objeto) or extrair_proposicoes(descricao)
     props = [p for p in props if p[0] != 'REQ'] or props
+    if not props and prop_padrao:   # destaque sem proposição na descrição: a da votação vizinha
+        props = [tuple(prop_padrao)]
     item = None
     if props:
         sigla, num, ano = props[0]
@@ -279,11 +299,8 @@ def montar_resultado(v, buscar_item=None, nominal=True):
         return tipo, montar(tipo, item, extras), texto_aviso
 
     # Emenda / destaque / outros: mesmo formato, com o objeto votado
+    frase, aprovada = _frase(descricao, aprovada)
     emoji = '✅' if aprovada in (1, True) else '❌'
-    res = 'APROVADO' if aprovada in (1, True) else ('REJEITADO' if aprovada in (0, False) else LACUNA)
-    frase = re.split(r'[.;]\s', descricao)[0].strip() if descricao else ''
-    if not re.match(r'(aprovad|rejeitad|mantid|derrubad)', _norm(frase)):
-        frase = f'{frase} — {res}' if frase else res
     proj = f' — *{item["projeto"]}*' if item and item.get('projeto') else ''
     linha_abs = f'\n*Abstenção*: {placar["abs"]} votos' if placar.get('abs') else ''
     msg = (f'{emoji} *{frase}*{proj}'
@@ -307,10 +324,9 @@ def _simbolica(tipo, extras, item, descricao, aprovada, texto_aviso):
         return ('resultado_req', f'❌ O Requerimento de {_neg(extras.get("req"))} do {_neg(projeto)} '
                 f'foi *REJEITADO SIMBOLICAMENTE*', texto_aviso)
     # Emenda / destaque / outros
-    res = 'APROVADO' if ok else ('REJEITADO' if aprovada in (0, False) else LACUNA)
-    frase = re.split(r'[.;]\s', descricao)[0].strip().rstrip('.') if descricao else ''
-    if not re.match(r'(aprovad|rejeitad|mantid|derrubad)', _norm(frase)):
-        frase = f'{frase} — {res}' if frase else res
+    frase, aprovada = _frase(descricao, aprovada)
+    ok = aprovada in (1, True)
+    tipo_res = 'aprovado_simbolico' if ok else 'rejeitado_simbolico'
     proj = f' — *{projeto}*' if projeto else ''
     return tipo_res, f'{"✅" if ok else "❌"} *{frase}*{proj}\n_Votação simbólica_', texto_aviso
 
@@ -336,6 +352,20 @@ def procurar_uma_vez(desde):
         except Exception as e:
             logger.warning(f'[resultado] votações do evento {ev}: {e}')
             continue
+        # Proposição de cada votação: a do objeto/descrição ou, se não houver (destaques), a mais recente
+        # do mesmo evento antes dela (ou a seguinte).
+        from mensagem_aviso import extrair_proposicoes
+        ordem = sorted(vots, key=lambda x: str(x.get('dataHoraRegistro') or ''))
+        achadas = []
+        for v in ordem:
+            ps = extrair_proposicoes(str(v.get('proposicaoObjeto') or '')) or extrair_proposicoes(str(v.get('descricao') or ''))
+            ps = [p for p in ps if p[0] != 'REQ'] or ps
+            achadas.append(ps[0] if ps else None)
+        for i, v in enumerate(ordem):
+            if achadas[i]:
+                continue
+            ant = next((p for p in reversed(achadas[:i]) if p), None)
+            v['_prop_padrao'] = ant or next((p for p in achadas[i + 1:] if p), None)
         for v in vots:
             vid = str(v.get('id') or '')
             dh = _parse_dh(v.get('dataHoraRegistro'))
@@ -360,8 +390,9 @@ def procurar_uma_vez(desde):
     for dh, vid, v in novas:
         nom = nominal.get(vid, False)
         try:
-            tipo, msg, texto = montar_resultado(v, buscar, nominal=nom)
-            av.registrar_aviso(TITULO if nom else TITULO_SIMB, texto[:600], mensagem_pronta=(tipo, msg))
+            tipo, msg, texto = montar_resultado(v, buscar, nominal=nom, prop_padrao=v.get('_prop_padrao'))
+            av.registrar_aviso(TITULO if nom else TITULO_SIMB, texto[:600], mensagem_pronta=(tipo, msg),
+                               deduplicar=False)   # dois destaques podem ter o mesmo texto
             if nom:
                 publicadas += 1
             logger.info(f'[resultado] votação {vid} publicada ({"nominal" if nom else "simbólica"}, {tipo})')
@@ -372,25 +403,54 @@ def procurar_uma_vez(desde):
     return publicadas
 
 
+def prop_anterior(recebido_em, excluir_id=None):
+    """Proposição do resultado publicado mais recente até `recebido_em` (para destaques sem proposição)."""
+    from mensagem_aviso import extrair_proposicoes
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT id, texto FROM infoleg_avisos WHERE titulo IN (?, ?) AND recebido_em <= ? '
+                  'ORDER BY recebido_em DESC, id DESC LIMIT 30', (*TITULOS, recebido_em))
+        for aid, txt in c.fetchall():
+            if aid == excluir_id:
+                continue
+            ps = [p for p in extrair_proposicoes(txt or '') if p[0] != 'REQ'] or extrair_proposicoes(txt or '')
+            if ps:
+                return ps[0]
+    except Exception:
+        pass
+    finally:
+        conn.close()
+    return None
+
+
 def corrigir_antigos():
     """Uma vez: avisos já publicados como "nominal" sem placar na descrição eram simbólicos."""
     conn = _get_conn()
     c = conn.cursor()
     try:
-        c.execute('SELECT valor FROM app_config WHERE chave = ?', ('resultado_simb_corrigido',))
+        c.execute('SELECT valor FROM app_config WHERE chave = ?', ('resultado_simb_corrigido_2',))
         if c.fetchone():
             return
-        c.execute('SELECT id, texto FROM infoleg_avisos WHERE titulo = ?', (TITULO,))
+        c.execute('SELECT id, texto, recebido_em FROM infoleg_avisos WHERE titulo IN (?, ?)', TITULOS)
         rows = c.fetchall()
-        for aid, txt in rows:
+        for aid, txt, rec in rows:
             if _placar(txt):
                 continue
             desc = txt.split(' — ', 1)[1] if ' — ' in (txt or '') and not _norm(txt).startswith(('aprovad', 'rejeitad')) else txt
             obj = (txt or '').split(' — ')[0] if desc != txt else ''
-            tipo, msg, _ = montar_resultado({'descricao': desc, 'proposicaoObjeto': obj}, None, nominal=False)
+            tipo, msg, _ = montar_resultado({'descricao': desc, 'proposicaoObjeto': obj}, None, nominal=False,
+                                            prop_padrao=prop_anterior(rec, aid))
             c.execute('UPDATE infoleg_avisos SET titulo = ?, mensagem = ?, tipo_msg = ? WHERE id = ?',
                       (TITULO_SIMB, msg, tipo, aid))
-        c.execute('INSERT INTO app_config (chave, valor) VALUES (?, ?)', ('resultado_simb_corrigido', '1'))
+        c.execute('INSERT INTO app_config (chave, valor) VALUES (?, ?)', ('resultado_simb_corrigido_2', '1'))
+        # 09/12: o 2º "Mantido o texto" (votação 2662639-69) caiu na regra de aviso repetido e não apareceu;
+        # sai da lista de já anunciadas para o botão de buscar resultado publicá-lo.
+        c.execute('SELECT valor FROM app_config WHERE chave = ?', ('votacoes_anunciadas',))
+        r = c.fetchone()
+        if r and r[0]:
+            ja = [x for x in json.loads(r[0]) if x != '2662639-69']
+            c.execute('UPDATE app_config SET valor = ? WHERE chave = ?', (json.dumps(ja), 'votacoes_anunciadas'))
         conn.commit()
     except Exception as e:
         logger.warning(f'[resultado] correção dos simbólicos antigos falhou: {e}')

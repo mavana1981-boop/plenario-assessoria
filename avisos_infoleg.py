@@ -306,7 +306,8 @@ def _mensagem_para(titulo, texto, recebido_em):
             desc = texto.split(' — ', 1)[1] if ' — ' in (texto or '') and not (texto or '').lower().startswith(('aprovad', 'rejeitad')) else texto
             tipo, msg, _ = rv.montar_resultado({'descricao': desc, 'proposicaoObjeto': (texto or '').split(' — ')[0]},
                                                _buscador((recebido_em or '')[:10] or _agora().strftime('%Y-%m-%d')),
-                                               nominal=(titulo == rv.TITULO))
+                                               nominal=(titulo == rv.TITULO),
+                                               prop_padrao=rv.prop_anterior(recebido_em or _agora().strftime('%Y-%m-%d %H:%M:%S')))
             return tipo, msg
         except Exception as e:
             logger.warning(f'[avisos] mensagem de resultado: {e}')
@@ -382,7 +383,7 @@ def _ler_campos():
     return titulo.strip()[:300], texto.strip()[:4000]
 
 
-def registrar_aviso(titulo, texto, mensagem_pronta=None):
+def registrar_aviso(titulo, texto, mensagem_pronta=None, deduplicar=True):
     """Grava o aviso (ignorando repetição do mesmo texto em 2 min) e dispara o push. Retorna id ou None.
 
     `mensagem_pronta` = (tipo, mensagem) quando quem chama já montou a mensagem (ex.: monitor de
@@ -399,9 +400,10 @@ def registrar_aviso(titulo, texto, mensagem_pronta=None):
         conn = _get_conn()
         c = conn.cursor()
         try:
-            c.execute('SELECT id FROM infoleg_avisos WHERE hash = ? AND recebido_em >= ?', (h, limite))
-            if c.fetchone():
-                return None
+            if deduplicar:
+                c.execute('SELECT id FROM infoleg_avisos WHERE hash = ? AND recebido_em >= ?', (h, limite))
+                if c.fetchone():
+                    return None
             valores = (agora.strftime('%Y-%m-%d %H:%M:%S'), titulo, texto, h, mensagem or '', tipo_msg or '')
             sql = ('INSERT INTO infoleg_avisos (recebido_em, titulo, texto, hash, mensagem, tipo_msg) '
                    'VALUES (?, ?, ?, ?, ?, ?)')
