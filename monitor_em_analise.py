@@ -323,6 +323,26 @@ def verificar_uma_vez():
         logger.warning(f'[em-analise] não consegui ler a situação da Ordem do Dia: {e}')
         return
     _verificar_eventos()
+    _procurar_resultados()
+
+
+# Resultados de votação (nominais e simbólicas): as simbólicas não têm aviso no Infoleg, então, com a
+# Ordem do Dia aberta, a API de votações é consultada a cada minuto.
+RESULTADOS_S = 60
+_ultima_busca_resultados = {'t': 0}
+
+
+def _procurar_resultados():
+    if time.time() - _ultima_busca_resultados['t'] < RESULTADOS_S:
+        return
+    _ultima_busca_resultados['t'] = time.time()
+    try:
+        import resultado_votacao as rv
+        n = rv.procurar_uma_vez(datetime.now(_BRT) - timedelta(minutes=90))
+        if n:
+            logger.info(f'[em-analise] {n} resultado(s) nominal(is) publicado(s) pela busca periódica')
+    except Exception as e:
+        logger.warning(f'[em-analise] busca periódica de resultados falhou: {e}')
 
 
 def verificar_agora():
