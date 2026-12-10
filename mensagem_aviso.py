@@ -38,8 +38,53 @@ def _neg(t):
 
 
 # ─── Leitura do aviso ────────────────────────────────────────────────────────
+# Nome por extenso → sigla ("Projeto de Lei nº 6.155, de 2026" → PL 6155/2026)
+_EXTENSO = [
+    (r'projeto\s+de\s+lei\s+complementar', 'PLP'),
+    (r'projeto\s+de\s+lei\s+de\s+convers[aã]o', 'PLV'),
+    (r'projeto\s+de\s+lei\s+do\s+congresso(?:\s+nacional)?', 'PLN'),
+    (r'projeto\s+de\s+lei', 'PL'),
+    (r'proposta\s+de\s+emenda\s+(?:[àa]\s+)?constitui[cç][aã]o', 'PEC'),
+    (r'medida\s+provis[oó]ria', 'MPV'),
+    (r'projeto\s+de\s+decreto\s+legislativo', 'PDL'),
+    (r'projeto\s+de\s+resolu[cç][aã]o', 'PRC'),
+    (r'requerimento', 'REQ'),
+]
+_RE_EXTENSO = re.compile(
+    r'\b(' + '|'.join(p for p, _ in _EXTENSO) + r')\s*(?:n[º°o.]*\s*)?(\d[\d.]*)\s*(?:,\s*de\s*|/\s*)(\d{4})\b', re.I)
+
+
+def _sigla_extenso(nome):
+    n = re.sub(r'\s+', ' ', nome.lower())
+    for padrao, sigla in _EXTENSO:
+        if re.fullmatch(padrao, n, re.I):
+            return sigla
+    return None
+
+
 def extrair_proposicoes(texto):
-    """Lista de (sigla, numero, ano) na ordem em que aparecem."""
+    """Lista de (sigla, numero, ano) na ordem em que aparecem (aceita sigla ou nome por extenso)."""
+    achados = []
+    for m in _RE_PROP.finditer(texto or ''):
+        achados.append((m.start(), m.group(1), m.group(2), m.group(3)))
+    for m in _RE_EXTENSO.finditer(texto or ''):
+        sig = _sigla_extenso(m.group(1))
+        if sig:
+            achados.append((m.start(), sig, m.group(2), m.group(3)))
+    out = []
+    for _, sigla, num, ano in sorted(achados):
+        sigla = sigla.upper()
+        if sigla == 'MP':
+            sigla = 'MPV'
+        num = num.replace('.', '').lstrip('0') or '0'
+        if len(ano) == 2:
+            ano = '20' + ano
+        if (sigla, num, ano) not in out:
+            out.append((sigla, num, ano))
+    return out
+
+
+def _extrair_proposicoes_antigo(texto):
     out = []
     for m in _RE_PROP.finditer(texto or ''):
         sigla = m.group(1).upper()

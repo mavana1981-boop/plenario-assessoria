@@ -16,7 +16,7 @@ def test_substitutivo_aprovado():
          'descricao': 'Aprovado o Substitutivo oferecido pelo Relator. Sim: 301; não: 120; abstenção: 2; total: 423.'}
     tipo, msg, txt = rv.montar_resultado(v, busca)
     assert tipo == 'aprovado_nominal'
-    assert msg == '✅ O *PL 6155/2026* foi *APROVADO*\n*SIM*: 301 votos\n*NÃO*: 120 votos\n*Abstenção*: 2 votos'
+    assert msg == '✅ O *Substitutivo ao PL 6155/2026* foi *APROVADO*\n*SIM*: 301 votos\n*NÃO*: 120 votos\n*Abstenção*: 2 votos'
 
 def test_requerimento_rejeitado():
     v = {'id': '2', 'proposicaoObjeto': 'REQ 4636/2026 => PL 6147/2026', 'aprovacao': 0,
@@ -57,4 +57,19 @@ def test_procurar(tmp_path, monkeypatch):
     c = gc()
     rows = c.execute("SELECT titulo, tipo_msg, mensagem FROM infoleg_avisos").fetchall()
     assert rows == [('Resultado da votação nominal', 'aprovado_nominal',
-                     '✅ O *PL 6155/2026* foi *APROVADO*\n*SIM*: 301 votos\n*NÃO*: 120 votos')]
+                     '✅ O *Substitutivo ao PL 6155/2026* foi *APROVADO*\n*SIM*: 301 votos\n*NÃO*: 120 votos')]
+
+
+def test_substitutivo_por_extenso():
+    v = {'id': '5', 'proposicaoObjeto': '', 'aprovacao': 1,
+         'descricao': 'Aprovado o Substitutivo ao Projeto de Lei nº 6.155, de 2026, adotado pelo relator da Comissão de '
+                      'Comunicação, ressalvados os destaques. Sim: 361; Não: 122; Abstenção: 2; Total: 485.'}
+    tipo, msg, _ = rv.montar_resultado(v, busca)
+    assert tipo == 'aprovado_nominal'
+    assert msg == ('✅ O *Substitutivo ao PL 6155/2026* foi *APROVADO*\n*SIM*: 361 votos\n*NÃO*: 122 votos'
+                   '\n*Abstenção*: 2 votos')
+
+def test_extrair_extenso():
+    from mensagem_aviso import extrair_proposicoes
+    assert extrair_proposicoes('Projeto de Lei Complementar nº 131, de 2026 e PL 1/2025') == [('PLP', '131', '2026'), ('PL', '1', '2025')]
+    assert extrair_proposicoes('Medida Provisória nº 1.300/2025') == [('MPV', '1300', '2025')]

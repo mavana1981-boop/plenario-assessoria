@@ -300,6 +300,15 @@ def _mensagem_para(titulo, texto, recebido_em):
                 return 'apresentacao', montar('apresentacao', item, {})
         except Exception as e:
             logger.warning(f'[avisos] mensagem de em-análise: {e}')
+    if titulo == 'Resultado da votação nominal':
+        try:
+            import resultado_votacao as rv
+            desc = texto.split(' — ', 1)[1] if ' — ' in (texto or '') and not (texto or '').lower().startswith(('aprovad', 'rejeitad')) else texto
+            tipo, msg, _ = rv.montar_resultado({'descricao': desc, 'proposicaoObjeto': (texto or '').split(' — ')[0]},
+                                               _buscador((recebido_em or '')[:10] or _agora().strftime('%Y-%m-%d')))
+            return tipo, msg
+        except Exception as e:
+            logger.warning(f'[avisos] mensagem de resultado: {e}')
     return gerar_mensagem_aviso(titulo, texto, recebido_em)
 
 

@@ -145,6 +145,14 @@ def montar_resultado(v, buscar_item=None):
                 item = None
         item = dict(item or {})
         item['projeto'] = f'{sigla} {num}/{ano}'
+        # O que foi votado vai na frente: "Substitutivo ao PL 6155/2026", "Emenda Aglutinativa nº 1 ao PL ..."
+        m_obj = re.match(r'\s*(?:aprovad[ao]s?|rejeitad[ao]s?)\s+(?:[oa]s?\s+)?'
+                         r'(subemenda substitutiva|substitutivo|emenda aglutinativa(?: (?:global|substitutiva))?(?: n[º°o.]*\s*\d+)?'
+                         r'|reda[cç][aã]o final|emenda substitutiva(?: global)?(?: n[º°o.]*\s*\d+)?)', descricao, re.I)
+        if m_obj and props[0][0] != 'REQ':
+            rot = m_obj.group(1).strip()
+            rot = rot[0].upper() + rot[1:]
+            item['projeto'] = f'{rot} ao {sigla} {num}/{ano}'
     texto_aviso = f'{objeto} — {descricao}' if objeto and objeto not in descricao else descricao
 
     tipo, extras = classificar('Plenário', descricao)
