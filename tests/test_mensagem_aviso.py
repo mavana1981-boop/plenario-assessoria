@@ -101,3 +101,12 @@ def test_votacao_destaque_com_numero_e_partido():
     # partido já no texto do Infoleg
     tipo, msg = gerar_mensagem('Infoleg', 'Votação nominal do DTQ 7 (PL) - PL 1234/2025', busca_item, lambda i: [])
     assert '_DTQ 7 (PL)_ - PL 1234/2025' in msg
+
+
+def test_votacao_nominal_dtq_com_partido_e_objeto_no_aviso():
+    t = ('Plenário: Votação nominal iniciada às 11:24 - DTQ 14 - BLOCO UNIÃO - '
+         'PARTE FINAL DO § 10 DO ARTIGO 17 DA CONSTITUIÇÃO FEDERAL')
+    tipo, msg = gerar_mensagem('Infoleg', t, prop_padrao=('PEC', '9', '2026'))
+    assert tipo == 'votacao'
+    assert '_DTQ 14 (BLOCO UNIÃO)_ - PEC 9/2026' in msg
+    assert 'PARTE FINAL DO § 10 DO ARTIGO 17 DA CONSTITUIÇÃO FEDERAL' in msg

@@ -306,12 +306,35 @@ def destaques_da_proposicao(id_proposicao):
     return out
 
 
+def _prop_em_votacao(recebido_em=None):
+    """Proposição do aviso mais recente que cita uma (a matéria em votação), até `recebido_em`.
+    Usada quando o aviso de votação nominal de um DTQ não diz de qual matéria é."""
+    from mensagem_aviso import extrair_proposicoes
+    ate = recebido_em if recebido_em and len(recebido_em) > 10 else _agora().strftime('%Y-%m-%d %H:%M:%S')
+    dia = ate[:10]
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT texto FROM infoleg_avisos WHERE recebido_em <= ? AND recebido_em >= ? '
+                  'ORDER BY recebido_em DESC, id DESC LIMIT 40', (ate, dia))
+        for (txt,) in c.fetchall():
+            ps = [p for p in extrair_proposicoes(txt or '') if p[0] != 'REQ']
+            if ps:
+                return ps[0]
+    except Exception as e:
+        logger.warning(f'[avisos] matéria em votação: {e}')
+    finally:
+        conn.close()
+    return None
+
+
 def gerar_mensagem_aviso(titulo, texto, recebido_em=None):
     """(tipo, mensagem) — nunca levanta exceção (um aviso não pode se perder por causa da mensagem)."""
     try:
         from mensagem_aviso import gerar_mensagem
         data_ref = (recebido_em or _agora().strftime('%Y-%m-%d'))[:10]
-        return gerar_mensagem(titulo, texto, _buscador(data_ref), destaques_da_proposicao)
+        return gerar_mensagem(titulo, texto, _buscador(data_ref), destaques_da_proposicao,
+                              prop_padrao=_prop_em_votacao(recebido_em))
     except Exception as e:
         logger.warning(f'[avisos] não gerou mensagem: {e}')
         return None, ''

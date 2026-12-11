@@ -216,7 +216,13 @@ def classificar(titulo, texto):
         return None, {}
 
     if re.search(r'votacao nominal|processo nominal|em votacao nominal|votacao no painel|painel de votacao', t):
-        return 'votacao', {'objeto': _objeto_votacao(t, bruto)}
+        extras = {'objeto': _objeto_votacao(t, bruto)}
+        # Infoleg: "... - DTQ 14 - BLOCO UNIÃO - PARTE FINAL DO § 10 ..." → partido e objeto vêm no próprio aviso
+        m = re.search(r'\b(?:dtq|dvs|destaque)\s*(?:n[º°o.]*\s*)?(\d+)\s+[-–—]\s+(.{2,40}?)\s+[-–—]\s+([^\n]+)', bruto, re.I)
+        if m and not re.search(r'\d', m.group(2)):
+            extras['objeto'] = f'DTQ {m.group(1)} ({_partido(m.group(2))})'
+            extras['descricao_dtq'] = m.group(3).strip()
+        return 'votacao', extras
 
     if re.search(r'\bem (discussao|apreciacao|votacao)\b|\banunciad[ao]\b|\bpassa-se (a|ao)\b|\bchamad[ao] o item\b'
                  r'|\bem pauta\b|\bitem \d', t):
@@ -304,9 +310,10 @@ ROTULOS = {
 }
 
 
-def gerar_mensagem(titulo, texto, buscar_item=None, buscar_destaques=None):
+def gerar_mensagem(titulo, texto, buscar_item=None, buscar_destaques=None, prop_padrao=None):
     """Devolve (tipo, mensagem). (None, '') quando o aviso não corresponde a nenhum modelo.
-    `buscar_destaques(id_proposicao)` → destaques da matéria, para completar "DTQ 4" com partido e objeto."""
+    `buscar_destaques(id_proposicao)` → destaques da matéria, para completar "DTQ 4" com partido e objeto.
+    `prop_padrao` (sigla, num, ano) → matéria em votação, para votação nominal de destaque sem proposição no aviso."""
     tipo, extras = classificar(titulo, texto)
     if not tipo:
         return None, ''
@@ -317,6 +324,8 @@ def gerar_mensagem(titulo, texto, buscar_item=None, buscar_destaques=None):
         # Em requerimento, a proposição da mensagem é a matéria a que ele se refere, não o REQ.
         if tipo == 'resultado_req' or (tipo == 'votacao' and (extras.get('objeto') or '').startswith('Requerimento')):
             props = [p for p in props if p[0] != 'REQ'] or props
+        if not props and prop_padrao and tipo == 'votacao' and (extras.get('objeto') or '').startswith('DTQ'):
+            props = [tuple(prop_padrao)]
         m_item = _RE_ITEM.search(bruto)
         ordem = m_item.group(1) if m_item else None
         if buscar_item:
