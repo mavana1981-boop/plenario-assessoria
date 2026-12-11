@@ -5163,6 +5163,39 @@ def destaques_salvos(id_prop):
     return jsonify({'ok': True, 'analises': out})
 
 
+@app.route('/salvar_analise_dtq', methods=['POST'])
+@login_required
+def salvar_analise_dtq():
+    """Edição manual da análise de um DTQ (texto, objeto). Fica salva como a análise do DTQ."""
+    d = request.get_json(silent=True) or {}
+    id_p = str(d.get('id_principal') or '').strip()
+    num = _chave_dtq(d.get('numero'))
+    resumo = (d.get('resumo') or '').strip()
+    if not id_p or not num or not resumo:
+        return jsonify({'ok': False, 'erro': 'dados incompletos'}), 400
+    _tabela_dtq_salvos()
+    conn = get_conn()
+    try:
+        c = conn.cursor()
+        c.execute('SELECT descricao, doc_usado FROM analises_dtq WHERE id_proposicao=? AND numero=?', (id_p, num))
+        ant = c.fetchone()
+        descricao = d.get('descricao')
+        if descricao is None:
+            descricao = ant[0] if ant else ''
+        doc_usado = (ant[1] if ant and ant[1] else '') or 'edição manual'
+        if 'edição manual' not in doc_usado:
+            doc_usado += ' · editada manualmente'
+        salvo_em = now_brasilia().strftime('%Y-%m-%d %H:%M')
+        salvo_por = getattr(current_user, 'username', '')
+        c.execute('DELETE FROM analises_dtq WHERE id_proposicao=? AND numero=?', (id_p, num))
+        c.execute('INSERT INTO analises_dtq (id_proposicao, numero, descricao, resumo, doc_usado, salvo_por, salvo_em) '
+                  'VALUES (?,?,?,?,?,?,?)', (id_p, num, descricao, resumo, doc_usado, salvo_por, salvo_em))
+        conn.commit()
+    finally:
+        conn.close()
+    return jsonify({'ok': True, 'salvo_em': salvo_em, 'salvo_por': salvo_por, 'doc_usado': doc_usado})
+
+
 def _analisar_destaque_impl():
     data         = request.get_json()
     id_principal = data.get('id_principal', '')

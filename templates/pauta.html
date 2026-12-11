@@ -2919,16 +2919,6 @@
             bq.dataset.urlDoc = doc.url; bq.dataset.labelDoc = doc.label;
             bq.onclick = function() { window.gerarQuadroDTQ(this); };
             dBtn.appendChild(bq);
-            const bEdit = window.document.createElement('button'); bEdit.className = 'btn btn-sm btn-outline-secondary';
-            bEdit.textContent = '✏️ Editar Análise';
-            bEdit.onclick = function() {
-              const ta = window.document.createElement('textarea');
-              ta.className = 'form-control mt-1'; ta.rows = 6; ta.style.fontSize = '0.8rem'; ta.value = dRes.innerHTML;
-              const bSv = window.document.createElement('button'); bSv.className = 'btn btn-sm btn-success mt-1'; bSv.textContent = '💾 Salvar edição';
-              bSv.onclick = () => { dRes.innerHTML = ta.value; bq.dataset.analise = ta.value; ta.remove(); bSv.remove(); };
-              inner.appendChild(ta); inner.appendChild(bSv);
-            };
-            dBtn.appendChild(bEdit);
             const bTab = window.document.createElement('button'); bTab.className = 'btn btn-sm btn-outline-primary';
             bTab.textContent = '📋 Tabela de Destaques';
             bTab.onclick = function() { window.gerarTabelaDestaques(projeto); };
@@ -2999,27 +2989,6 @@
             bq.onclick = function() { gerarQuadroDTQ(this); };
             dBtn.appendChild(bq);
 
-            // Botão Editar Análise
-            const bEdit = document.createElement('button');
-            bEdit.className = 'btn btn-sm btn-outline-secondary';
-            bEdit.textContent = '✏️ Editar Análise';
-            bEdit.onclick = function() {
-              const dRes2 = inner.querySelector('div');
-              if (!dRes2) return;
-              const ta = document.createElement('textarea');
-              ta.className = 'form-control mt-1'; ta.rows = 8; ta.style.fontSize = '0.8rem';
-              ta.value = dRes2.innerHTML;
-              const bSave = document.createElement('button');
-              bSave.className = 'btn btn-sm btn-success mt-1'; bSave.textContent = '💾 Salvar edição';
-              bSave.onclick = () => {
-                dRes2.innerHTML = ta.value;
-                bq.dataset.analise = ta.value;
-                ta.remove(); bSave.remove(); bEdit.textContent = '✏️ Editar Análise';
-              };
-              inner.appendChild(ta); inner.appendChild(bSave);
-              bEdit.textContent = '↩️ Cancelar';
-            };
-            dBtn.appendChild(bEdit);
 
             // Botão Tabela de Destaques
             const bTab = document.createElement('button');
@@ -5391,6 +5360,93 @@ document.addEventListener('DOMContentLoaded', () => setTimeout(() => atualizarRe
       btn.innerHTML = original;
     }
   };
+  </script>
+  <script>
+  // ── Editar o destaque manualmente (botão ao lado de "Criar Quadro do DTQ") ──
+  (function(){
+    function idDoDtq(bq, box){
+      const tr = box && box.closest('tr');
+      const prev = tr && tr.previousElementSibling;
+      const b = (prev && prev.querySelector('.btn-analisar-dtq'))
+             || Array.from(document.querySelectorAll('.btn-analisar-dtq')).find(x => x.dataset.numero === bq.dataset.numero && x.dataset.projeto === bq.dataset.projeto)
+             || Array.from(document.querySelectorAll('.btn-analisar-dtq')).find(x => x.dataset.numero === bq.dataset.numero);
+      return b ? (b.dataset.idPrincipal || '') : '';
+    }
+    function campo(rotulo, valor){
+      const w = document.createElement('div'); w.className = 'mb-2';
+      const l = document.createElement('label'); l.className = 'form-label small fw-bold mb-0'; l.textContent = rotulo;
+      const i = document.createElement('input'); i.className = 'form-control form-control-sm'; i.value = valor || '';
+      w.appendChild(l); w.appendChild(i); return {w, i};
+    }
+    function abrirEdicao(bq, bEd){
+      const area = bq.parentElement && bq.parentElement.parentElement;
+      const txt = area && area.querySelector('.analise-texto');
+      if (!txt) { alert('Análise deste DTQ não encontrada na tela.'); return; }
+      if (area.querySelector('.dtq-editor')) return;
+      const box = bq.closest('[id^="analise-destaque-"]') || area;
+      const ed = document.createElement('div');
+      ed.className = 'dtq-editor border rounded p-2 mt-2 bg-white';
+      const fAut = campo('Autoria (partido)', bq.dataset.autoria);
+      const fDes = campo('Objeto do destaque', bq.dataset.descricao);
+      ed.appendChild(fAut.w); ed.appendChild(fDes.w);
+      const lt = document.createElement('div'); lt.className = 'form-label small fw-bold mb-0'; lt.textContent = 'Análise (edite direto no texto abaixo)';
+      ed.appendChild(lt);
+      const htmlOriginal = txt.innerHTML;
+      txt.contentEditable = 'true';
+      txt.style.outline = '2px dashed #0d6efd'; txt.style.padding = '6px'; txt.style.background = '#fff';
+      txt.focus();
+      const bar = document.createElement('div'); bar.className = 'd-flex gap-2 mt-2';
+      const bS = document.createElement('button'); bS.className = 'btn btn-sm btn-success'; bS.textContent = '💾 Salvar';
+      const bC = document.createElement('button'); bC.className = 'btn btn-sm btn-outline-secondary'; bC.textContent = 'Cancelar';
+      bar.appendChild(bS); bar.appendChild(bC); ed.appendChild(bar);
+      area.insertBefore(ed, txt);
+      bEd.disabled = true;
+      function fechar(){ txt.contentEditable = 'false'; txt.style.outline = ''; txt.style.padding = ''; txt.style.background = ''; ed.remove(); bEd.disabled = false; }
+      bC.onclick = () => { txt.innerHTML = htmlOriginal; fechar(); };
+      bS.onclick = async () => {
+        const resumo = txt.innerHTML.trim();
+        if (!txt.textContent.trim()) { alert('A análise não pode ficar vazia.'); return; }
+        bq.dataset.analise = resumo;
+        bq.dataset.autoria = fAut.i.value.trim();
+        bq.dataset.descricao = fDes.i.value.trim();
+        const idP = idDoDtq(bq, box);
+        bS.disabled = true; bS.textContent = '⏳ Salvando...';
+        try {
+          if (idP) {
+            const r = await fetch('/salvar_analise_dtq', {method:'POST', headers:{'Content-Type':'application/json'},
+              body: JSON.stringify({id_principal: idP, numero: bq.dataset.numero, descricao: bq.dataset.descricao, resumo})});
+            const j = await r.json();
+            if (!j.ok) throw new Error(j.erro || 'falha ao salvar');
+          }
+          fechar();
+          bEd.textContent = idP ? '✅ Salvo' : '✅ Aplicado (sem salvar)';
+          setTimeout(() => { bEd.textContent = '✏️ Editar destaque'; }, 2000);
+        } catch(e) {
+          alert('Não foi possível salvar: ' + e.message);
+          bS.disabled = false; bS.textContent = '💾 Salvar';
+        }
+      };
+    }
+    function anexarBotoes(){
+      document.querySelectorAll('button').forEach(bq => {
+        if (bq.dataset.temEditar || !/Criar Quadro do DTQ/.test(bq.textContent || '')) return;
+        if (!bq.parentElement || !bq.dataset.numero) return;
+        bq.dataset.temEditar = '1';
+        const bEd = document.createElement('button');
+        bEd.className = 'btn btn-sm btn-outline-secondary btn-editar-dtq';
+        bEd.textContent = '✏️ Editar destaque';
+        bEd.title = 'Editar manualmente a análise, a autoria e o objeto do DTQ';
+        bEd.onclick = () => abrirEdicao(bq, bEd);
+        bq.insertAdjacentElement('afterend', bEd);
+      });
+    }
+    let agendado = false;
+    new MutationObserver(() => {
+      if (agendado) return; agendado = true;
+      requestAnimationFrame(() => { agendado = false; anexarBotoes(); });
+    }).observe(document.body, {childList: true, subtree: true});
+    anexarBotoes();
+  })();
   </script>
 </body>
 </html>
