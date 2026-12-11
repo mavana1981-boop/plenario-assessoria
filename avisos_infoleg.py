@@ -544,7 +544,8 @@ def tela_avisos():
     if eh_admin:
         base = request.url_root.rstrip('/').replace('http://', 'https://')
         webhook = f'{base}/api/infoleg-aviso?chave={chave_webhook()}'
-    return render_template('avisos.html', eh_admin=eh_admin, webhook=webhook, pode_wa=pode_whatsapp())
+    return render_template('avisos.html', eh_admin=eh_admin, webhook=webhook, pode_wa=pode_whatsapp(),
+                           popup=bool(request.args.get('popup')))
 
 
 @avisos_bp.route('/api/avisos/em-analise/agora', methods=['POST'])
