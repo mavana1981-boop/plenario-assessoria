@@ -85,3 +85,19 @@ def test_integracao_banco(tmp_path):
 
 def test_abertura_do_painel_nao_e_votacao():
     assert gerar_mensagem('Infoleg', 'Plenário: Abertura do painel às 08:00 - EXTRAORDINÁRIA Nº 196 - 04/12/2026') == (None, '')
+
+
+def test_votacao_destaque_com_numero_e_partido():
+    item = dict(ITEM, id_principal='999')
+    def busca_item(sigla, num, ano, ordem):
+        return dict(item) if (num, ano) == ('1234', '2025') else None
+    def busca_dtq(idp):
+        assert idp == '999'
+        return [{'numero': 'DTQ 3', 'autoria': 'PT', 'descricao': 'Emenda 2'},
+                {'numero': 'DTQ 4', 'autoria': 'Fdr PSOL-REDE', 'descricao': 'DVS do art. 5º do substitutivo'}]
+    tipo, msg = gerar_mensagem('Infoleg', 'Votação nominal do destaque nº 4 ao PL 1234/2025', busca_item, busca_dtq)
+    assert tipo == 'votacao'
+    assert '_DTQ 4 (Federação PSOL-REDE)_ - PL 1234/2025\nDVS do art. 5º do substitutivo' in msg
+    # partido já no texto do Infoleg
+    tipo, msg = gerar_mensagem('Infoleg', 'Votação nominal do DTQ 7 (PL) - PL 1234/2025', busca_item, lambda i: [])
+    assert '_DTQ 7 (PL)_ - PL 1234/2025' in msg

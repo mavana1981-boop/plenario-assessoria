@@ -220,7 +220,7 @@ def _completar(v):
 def destaque(abertura):
     """("4", "PL", "DVS do artigo 35 do substitutivo") a partir da abertura da votação; None se não for destaque."""
     a = ' '.join(str(abertura or '').split())
-    m = re.search(r'\bDTQ\s*n?[º°o.]*\s*(\d+)\s*(?:\(([^)]*)\))?\s*:?\s*(.*)', a, re.I)
+    m = re.search(r'\b(?:DTQ|DVS|Destaque)\s*(?:n[º°o.]*\s*)?(\d+)\s*(?:\(([^)]*)\))?\s*:?\s*(.*)', a, re.I)
     if not m:
         return None
     num, partido, obj = m.group(1), (m.group(2) or '').strip(), m.group(3)
@@ -238,7 +238,7 @@ def v_do_texto(texto):
     """Reconstrói a votação a partir do texto gravado no aviso ("objeto — descrição [abertura]")."""
     texto = texto or ''
     abertura = ''
-    m = re.search(r'\s*\[(Vota[cç][aã]o d[oa].*)\]\s*$', texto)
+    m = re.search(r'\s*\[(Vota[cç][aã]o d[oa][^\[\]]*)\]?\s*$', texto)
     if m:
         abertura, texto = m.group(1), texto[:m.start()]
     desc = texto.split(' — ', 1)[1] if ' — ' in texto and not _norm(texto).startswith(('aprovad', 'rejeitad', 'mantid')) else texto
@@ -272,6 +272,25 @@ def _placar(descricao):
         return None
     ab = re.search(r'\babst\w*\s*[:=\-]?\s*(\d{1,3})\b', t)
     return {'sim': sim.group(1), 'nao': nao.group(1), 'abs': ab.group(1) if ab and ab.group(1) != '0' else ''}
+
+
+LIMITE_TEXTO = 600
+
+
+def cortar_texto(texto, limite=LIMITE_TEXTO):
+    """Corta o texto do aviso sem perder a abertura da votação "[Votação do DTQ 4 (PL): ...]" do fim —
+    é dela que saem o número e o partido do destaque quando a mensagem é refeita."""
+    texto = texto or ''
+    if len(texto) <= limite:
+        return texto
+    m = re.search(r'\s*\[(Vota[cç][aã]o d[oa][^\[\]]*)\]\s*$', texto)
+    if not m:
+        return texto[:limite]
+    abertura = m.group(1)
+    if len(abertura) > limite // 2:
+        abertura = abertura[:limite // 2].rstrip()
+    sufixo = f' [{abertura}]'
+    return texto[:m.start()][:limite - len(sufixo)].rstrip() + sufixo
 
 
 # ─── Mensagem ────────────────────────────────────────────────────────────────
@@ -470,7 +489,7 @@ def _procurar(desde):
         nom = nominal.get(vid, False)
         try:
             tipo, msg, texto = montar_resultado(v, buscar, nominal=nom, prop_padrao=v.get('_prop_padrao'))
-            av.registrar_aviso(TITULO if nom else TITULO_SIMB, texto[:600], mensagem_pronta=(tipo, msg),
+            av.registrar_aviso(TITULO if nom else TITULO_SIMB, cortar_texto(texto), mensagem_pronta=(tipo, msg),
                                deduplicar=False)   # dois destaques podem ter o mesmo texto
             if nom:
                 publicadas += 1
@@ -571,13 +590,75 @@ def completar_destaques_0912():
             c = conn.cursor()
             try:
                 c.execute('UPDATE infoleg_avisos SET texto = ?, mensagem = ?, tipo_msg = ? WHERE id = ?',
-                          (texto[:600], msg, tipo, alvo[0]))
+                          (cortar_texto(texto), msg, tipo, alvo[0]))
                 conn.commit()
             finally:
                 conn.close()
         logger.info(f'[resultado] destaques de 09/12 completados: {len(usados)}')
     except Exception as e:
         logger.warning(f'[resultado] completar destaques de 09/12 falhou: {e}')
+
+
+def completar_destaques_recentes(desde='2026-12-09'):
+    """Uma vez: resultados de destaque publicados desde `desde` sem a abertura da votação (texto cortado
+    ou anterior à regra) ganham número e partido do destaque, buscados de novo na API."""
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT valor FROM app_config WHERE chave = ?', ('destaques_recentes_v1',))
+        if c.fetchone():
+            return
+        c.execute('INSERT INTO app_config (chave, valor) VALUES (?, ?)', ('destaques_recentes_v1', '1'))
+        conn.commit()
+        c.execute('SELECT id, titulo, texto, recebido_em FROM infoleg_avisos WHERE titulo IN (?, ?) '
+                  'AND recebido_em >= ? ORDER BY id', (*TITULOS, desde))
+        avisos = [list(r) for r in c.fetchall()]
+    finally:
+        conn.close()
+    # Só os que ainda não trazem o destaque legível no texto
+    avisos = [a for a in avisos if not destaque(v_do_texto(a[2])['descUltimaAberturaVotacao'])]
+    if not avisos:
+        return
+    feitos = 0
+    try:
+        dias = sorted({str(a[3])[:10] for a in avisos})
+        r = requests.get(f'{API}/votacoes', headers=_HDR, timeout=30,
+                         params={'dataInicio': dias[0], 'dataFim': dias[-1], 'idOrgao': 180,
+                                 'ordem': 'ASC', 'ordenarPor': 'dataHoraRegistro', 'itens': 200})
+        r.raise_for_status()
+        vots = r.json().get('dados') or []
+        usados = set()
+        for v in vots:
+            _completar(v)
+            if not destaque(v.get('descUltimaAberturaVotacao')):
+                continue
+            desc = ' '.join(str(v.get('descricao') or '').split())
+            dia = str(v.get('dataHoraRegistro') or '')[:10]
+            alvo = None
+            for a in avisos:
+                if a[0] in usados or str(a[3])[:10] != dia:
+                    continue
+                d_av = v_do_texto(a[2])['descricao'].strip()
+                if d_av and (d_av == desc or (len(d_av) >= 30 and desc.startswith(d_av))):
+                    alvo = a
+                    break
+            if not alvo:
+                continue
+            usados.add(alvo[0])
+            tipo, msg, texto = montar_resultado(v, None, nominal=(alvo[1] == TITULO),
+                                                prop_padrao=prop_anterior(alvo[3], alvo[0]))
+            conn = _get_conn()
+            c = conn.cursor()
+            try:
+                c.execute('UPDATE infoleg_avisos SET texto = ?, mensagem = ?, tipo_msg = ? WHERE id = ?',
+                          (cortar_texto(texto), msg, tipo, alvo[0]))
+                conn.commit()
+            finally:
+                conn.close()
+            feitos += 1
+        logger.info(f'[resultado] destaques completados desde {desde}: {feitos}')
+    except Exception as e:
+        logger.warning(f'[resultado] completar destaques recentes falhou: {e}')
 
 
 def _laco():

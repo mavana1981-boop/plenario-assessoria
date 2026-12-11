@@ -20,10 +20,13 @@ import hmac
 import json
 import logging
 import os
+import re
 import secrets
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 
+import requests
 from flask import Blueprint, jsonify, render_template, request
 from flask_login import current_user, login_required
 
@@ -229,7 +232,7 @@ def _dados_item(evento_id, item, projeto):
             conn.rollback()
     finally:
         conn.close()
-    return {'projeto': projeto, 'ementa': item.get('ementa') or '', 'autor': item.get('autor') or '',
+    return {'projeto': projeto, 'id_principal': id_p, 'ementa': item.get('ementa') or '', 'autor': item.get('autor') or '',
             'relator': item.get('relator') or '', 'orientacao': orientacao or item.get('orientacao') or '',
             'resumo': resumo}
 
@@ -270,12 +273,45 @@ def _buscador(data_ref):
     return buscar
 
 
+_cache_dtq = {}
+
+
+def destaques_da_proposicao(id_proposicao):
+    """Destaques (DTQ) da matéria na página de destaques do Plenário — número, autoria e descrição.
+    Guarda por 2 min para não repetir a busca a cada aviso."""
+    import html as ihtml
+    id_p = str(id_proposicao or '')
+    if not id_p:
+        return []
+    agora = time.time()
+    if id_p in _cache_dtq and agora - _cache_dtq[id_p][0] < 120:
+        return _cache_dtq[id_p][1]
+
+    def limpo(t):
+        return re.sub(r'\s+', ' ', ihtml.unescape(re.sub(r'<[^>]+>', '', t or ''))).strip()
+    out = []
+    try:
+        r = requests.get('https://www.camara.leg.br/pplen/destaques.html',
+                         params={'codOrgao': 180, 'codProposicao': id_p}, timeout=10)
+        r.raise_for_status()
+        for row in re.findall(r'<tr[^>]*>(.*?)</tr>', r.text, flags=re.S | re.I):
+            cols = re.findall(r'<t[dh][^>]*>(.*?)</t[dh]>', row, flags=re.S | re.I)
+            if len(cols) < 3 or 'DTQ' not in limpo(cols[0]).upper():
+                continue
+            out.append({'numero': limpo(cols[0]), 'autoria': limpo(cols[1]), 'descricao': limpo(cols[2])})
+    except Exception as e:
+        logger.warning(f'[avisos] destaques da proposição {id_p}: {e}')
+        return _cache_dtq.get(id_p, (0, []))[1]
+    _cache_dtq[id_p] = (agora, out)
+    return out
+
+
 def gerar_mensagem_aviso(titulo, texto, recebido_em=None):
     """(tipo, mensagem) — nunca levanta exceção (um aviso não pode se perder por causa da mensagem)."""
     try:
         from mensagem_aviso import gerar_mensagem
         data_ref = (recebido_em or _agora().strftime('%Y-%m-%d'))[:10]
-        return gerar_mensagem(titulo, texto, _buscador(data_ref))
+        return gerar_mensagem(titulo, texto, _buscador(data_ref), destaques_da_proposicao)
     except Exception as e:
         logger.warning(f'[avisos] não gerou mensagem: {e}')
         return None, ''
@@ -722,6 +758,7 @@ def init_avisos(app, get_conn, use_postgres):
         def _correcoes():
             resultado_votacao.corrigir_antigos()
             resultado_votacao.completar_destaques_0912()
+            resultado_votacao.completar_destaques_recentes()
         threading.Thread(target=_correcoes, daemon=True).start()
         logger.info('✅ Avisos do Infoleg prontos')
         threading.Thread(target=_preencher_antigos, daemon=True).start()

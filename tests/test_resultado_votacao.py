@@ -206,3 +206,18 @@ def test_destaque_numero_partido():
          'descUltimaAberturaVotacao': 'Votação do DTQ 5 (PL): Destaque de Emenda n. 31. (161, II)'}
     msg = rv.montar_resultado(v, busca, nominal=False, prop_padrao=('PL', '6155', '2026'))[1]
     assert msg == '❌ *Rejeitada a Emenda nº 31* — *PL 6155/2026*\n_Destaque nº 5 (PL)_\n_Votação simbólica_'
+
+
+def test_texto_longo_preserva_destaque():
+    longo = 'Mantido o texto. ' + 'x' * 900
+    v = {'id': '', 'aprovacao': None, 'descricao': longo, 'descUltimaAberturaVotacao': ABERT,
+         'proposicoesAfetadas': [{'siglaTipo': 'PL', 'numero': 6155, 'ano': 2026}]}
+    _, msg, texto = rv.montar_resultado(v, None, nominal=False)
+    t = rv.cortar_texto(texto)
+    assert len(t) <= 600
+    msg2 = rv.montar_resultado(rv.v_do_texto(t), None, nominal=False, prop_padrao=('PL', '6155', '2026'))[1]
+    assert 'Destaque nº 7 (Federação PSOL-REDE)' in msg2
+    # texto antigo cortado no meio da abertura ainda dá número e partido
+    velho = texto[:texto.index('[') + 40]
+    assert rv.destaque(rv.v_do_texto(velho)['descUltimaAberturaVotacao'])[:2] == ('7', 'Federação PSOL-REDE')
+    assert rv.destaque('Votação do Destaque nº 9 (PT): Emenda 3') [:2] == ('9', 'PT')

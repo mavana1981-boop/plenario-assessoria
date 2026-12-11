@@ -130,9 +130,10 @@ def _objeto_votacao(t, texto_original):
     if 'requerimento' in t or 'req ' in t:
         tr = _tipo_requerimento(t)
         return f'Requerimento de {tr}' if tr else 'Requerimento'
-    m = re.search(r'\b(?:dtq|destaque)\s*(?:n[º°o.]*\s*)?(\d+)', texto_original, re.I)
+    m = re.search(r'\b(?:dtq|dvs|destaque)\s*(?:n[º°o.]*\s*)?(\d+)(?:\s*\(([^)]{2,40})\))?', texto_original, re.I)
     if m:
-        return f'DTQ {m.group(1)}'
+        partido = _partido(m.group(2)) if m.group(2) and not re.search(r'\d', m.group(2)) else ''
+        return f'DTQ {m.group(1)}' + (f' ({partido})' if partido else '')
     if re.search(r'\bdtq\b|\bdestaque', t):
         return 'DTQ'
     if 'subemenda substitutiva' in t:
@@ -146,6 +147,26 @@ def _objeto_votacao(t, texto_original):
     if re.search(r'\bmerito\b|texto[- ]base|\bparecer\b', t):
         return 'Mérito'
     return ''
+
+
+def _partido(t):
+    """"Fdr PSOL-REDE" → "Federação PSOL-REDE"; "" quando vazio."""
+    t = ' '.join(str(t or '').split())
+    return re.sub(r'^Fdr\.?\s*', 'Federação ', t, flags=re.I)
+
+
+def completar_destaque(objeto, destaques):
+    """("DTQ 4 (PL)", descrição) a partir de "DTQ 4" e da lista de destaques da proposição
+    ([{numero: "DTQ 4", autoria: "PL", descricao: ...}]). Sem correspondência, devolve o objeto como veio."""
+    m = re.match(r'DTQ (\d+)(?: \((.*)\))?$', objeto or '')
+    if not m:
+        return objeto, ''
+    for d in destaques or []:
+        n = re.search(r'(\d+)', str(d.get('numero') or ''))
+        if n and n.group(1).lstrip('0') == m.group(1).lstrip('0'):
+            partido = m.group(2) or _partido(d.get('autoria'))
+            return f'DTQ {m.group(1)}' + (f' ({partido})' if partido else ''), (d.get('descricao') or '').strip()
+    return objeto, ''
 
 
 def classificar(titulo, texto):
@@ -236,8 +257,10 @@ def montar(tipo, item, extras):
     if tipo == 'votacao':
         obj = extras.get('objeto') or ''
         linha_resumo = _neg(resumo or projeto)
+        desc = (extras.get('descricao_dtq') or '').strip()
+        linha_desc = f'\n{desc}' if desc else ''
         return (f'‼ *ATENÇÃO* ‼\n\n*VOTAÇÃO NOMINAL EM PLENÁRIO AGORA*\n\n'
-                f'{"_" + obj + "_" if obj else LACUNA} - {proj_l}\n\n{linha_resumo}\n\n*OPOSIÇÃO ORIENTA: {ori}*')
+                f'{"_" + obj + "_" if obj else LACUNA} - {proj_l}{linha_desc}\n\n{linha_resumo}\n\n*OPOSIÇÃO ORIENTA: {ori}*')
 
     if tipo == 'iniciada':
         return '🟢 *INICIADA A ORDEM DO DIA*\n\nA Ordem do Dia foi iniciada no Plenário da Câmara dos Deputados.'
@@ -281,8 +304,9 @@ ROTULOS = {
 }
 
 
-def gerar_mensagem(titulo, texto, buscar_item=None):
-    """Devolve (tipo, mensagem). (None, '') quando o aviso não corresponde a nenhum modelo."""
+def gerar_mensagem(titulo, texto, buscar_item=None, buscar_destaques=None):
+    """Devolve (tipo, mensagem). (None, '') quando o aviso não corresponde a nenhum modelo.
+    `buscar_destaques(id_proposicao)` → destaques da matéria, para completar "DTQ 4" com partido e objeto."""
     tipo, extras = classificar(titulo, texto)
     if not tipo:
         return None, ''
@@ -305,4 +329,13 @@ def gerar_mensagem(titulo, texto, buscar_item=None):
         if not item and props:
             sigla, num, ano = props[0]
             item = {'projeto': f'{sigla} {num}/{ano}'}
+    if (tipo == 'votacao' and buscar_destaques and (item or {}).get('id_principal')
+            and re.match(r'DTQ \d+', extras.get('objeto') or '')):
+        try:
+            obj, desc = completar_destaque(extras['objeto'], buscar_destaques(item['id_principal']))
+            extras['objeto'] = obj
+            if desc:
+                extras['descricao_dtq'] = desc
+        except Exception:
+            pass
     return tipo, montar(tipo, item, extras)
