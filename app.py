@@ -1847,6 +1847,44 @@ def diagnostico_ementa_item(id_p, atual, timeout=8):
     return res
 
 
+def _item_pauta_por_codigo_api(cod_norm, notas, vistos_ids):
+    """Monta um item da pauta a partir do código normalizado do PDF (ex.: 'PEC287/2016'),
+    consultando a API de Dados Abertos. Devolve None se não achar."""
+    m = re.match(r'^([A-Z]{2,5})(\d+)/(\d{4})$', cod_norm or '')
+    if not m:
+        return None
+    sigla, num, ano = m.group(1), str(int(m.group(2))), m.group(3)
+    try:
+        from scraper_camara import buscar_id_proposicao_por_codigo, obter_detalhes_proposicao
+        id_p = buscar_id_proposicao_por_codigo(f"{sigla} {num}/{ano}")
+        if not id_p or id_p in vistos_ids:
+            return None
+        det = obter_detalhes_proposicao(id_p)
+    except Exception as e:
+        logger.warning(f"_item_pauta_por_codigo_api {cod_norm}: {e}")
+        return None
+    vistos_ids.add(id_p)
+    codigo = f"{sigla} {num}/{ano}"
+    key = f"PROP_{id_p}"
+    return {
+        'ordem':            '',
+        'id_principal':     id_p,
+        'projeto':          extrair_ref_pl(codigo, det.get('ementa', '')),
+        'projeto_original': codigo,
+        'ementa':           det.get('ementa', ''),
+        'autor':            det.get('autores') or 'N/D',
+        'relator':          'Não atribuído',
+        'situacao':         det.get('situacao') or 'N/D',
+        'secao':            'Proposta em Análise',
+        'resumo_materia':   notas.get(key, {}).get('resumo_materia', ''),
+        'orientacao':       notas.get(key, {}).get('orientacao', ''),
+        'resumo_parecer':   notas.get(key, {}).get('resumo_parecer', ''),
+        'saved_by':         notas.get(key, {}).get('saved_by', ''),
+        'saved_at':         notas.get(key, {}).get('saved_at', ''),
+        'destaques_emendas': []
+    }
+
+
 def fetch_pauta(evento_id, force_reload=False):
     now = now_brasilia()
     cache_key = str(evento_id)
@@ -2055,8 +2093,15 @@ def fetch_pauta(evento_id, force_reload=False):
                     itens.append(ant)
                     logger.warning(f"PDF item '{cod_pdf}' não veio da página — mantido da pauta anterior")
                 else:
-                    # Item do PDF não encontrado na API nem na pauta anterior — ignora
-                    logger.warning(f"PDF item '{cod_pdf}' não na API — ignorado")
+                    # Não veio da página nem estava salvo: busca direto na API
+                    # de Dados Abertos pelo código (ex.: 'PEC287/2016')
+                    novo = _item_pauta_por_codigo_api(cod_pdf, notas, vistos_ids)
+                    if novo:
+                        novo['ordem'] = str(len(itens) + 1)
+                        itens.append(novo)
+                        logger.warning(f"PDF item '{cod_pdf}' não veio da página — buscado na API (id {novo['id_principal']})")
+                    else:
+                        logger.warning(f"PDF item '{cod_pdf}' não na API — ignorado")
 
             # Itens da API não encontrados no PDF — insere na posição correta
             # A posição é inferida pela sequência relativa na API

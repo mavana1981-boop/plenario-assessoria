@@ -147,6 +147,32 @@ def _lista_da_secao(soup, h2, secao_nome):
     return None
 
 
+_RE_CODIGO = re.compile(r'\b([A-Z]{2,5})\s+(?:n[º°.]?\s*)?(\d[\d.]*)(?:-[A-Z])?/(\d{4})\b')
+
+
+def _links_soltos_da_secao(h2):
+    """Links de proposição entre um título de seção e o próximo, em qualquer formato."""
+    achados, vistos = [], set()
+    for el in h2.find_all_next():
+        if el.name == "h2" and "info-reveal__title" in (el.get("class") or []):
+            break
+        if el.name != "a":
+            continue
+        href = el.get("href") or ""
+        txt = el.get_text(" ", strip=True)
+        m = _RE_CODIGO.search(txt)
+        if not m:
+            continue
+        codigo = f"{m.group(1)} {m.group(2).replace('.', '')}/{m.group(3)}"
+        chave = re.search(r"idProposicao=(\d+)", href)
+        chave = chave.group(1) if chave else codigo
+        if chave in vistos:
+            continue
+        vistos.add(chave)
+        achados.append((codigo, href))
+    return achados
+
+
 # -----------------------------------------------------------------------------
 # FUNÇÃO PRINCIPAL DE SCRAPING
 # -----------------------------------------------------------------------------
@@ -196,7 +222,29 @@ def obter_itens_pauta(id_evento):
 
         ul_lista = _lista_da_secao(soup, h2, secao_nome)
         if not ul_lista:
-            logger.warning(f"⚠️ Nenhuma lista <ul class='l-pauta__lista'> encontrada para a seção '{secao_nome}'. Pulando...")
+            # Seção sem lista padrão (ex.: "Propostas em análise"): pega os links
+            # de proposição que estiverem entre este título e o próximo
+            soltos = _links_soltos_da_secao(h2)
+            logger.info(f"Seção '{secao_nome}' sem lista padrão — {len(soltos)} link(s) de proposição: {[c for c, _ in soltos]}")
+            for codigo, url in soltos:
+                m = re.search(r"idProposicao=(\d+)", url or "")
+                id_prop = m.group(1) if m else buscar_id_proposicao_por_codigo(codigo)
+                if not id_prop or id_prop in vistos:
+                    continue
+                vistos.add(id_prop)
+                extra = obter_detalhes_proposicao(id_prop)
+                itens.append({
+                    "id_principal": id_prop,
+                    "codigo": codigo,
+                    "ementa": extra["ementa"],
+                    "autores": extra["autores"],
+                    "relator": "Não atribuído",
+                    "situacao": extra["situacao"] or "N/D",
+                    "urlInteiroTeor": extra["urlInteiroTeor"],
+                    "url": url,
+                    "secao": secao_nome,
+                    "tem_mais_autores": extra["tem_mais_autores"],
+                })
             continue
 
         logger.info(f"Associada seção '{secao_nome}' à lista com {len(ul_lista.find_all('li', class_='l-pauta__item'))} itens.")
