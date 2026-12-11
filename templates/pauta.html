@@ -615,6 +615,10 @@
                             data-projeto="{{ item.projeto }}">
                             <i class="fas fa-robot"></i>
                           </button>
+                          <button class="btn btn-outline-secondary btn-sm btn-colar-dtq" title="Colar texto para análise (sem procurar o documento)"
+                            onclick="colarTextoDtq(this)">
+                            <i class="fas fa-paste"></i>
+                          </button>
                         </td>
                       </tr>
                       <tr>
@@ -1339,6 +1343,10 @@
                     data-autoria="${(d.autoria||'').replace(/"/g,"'")}"
                     data-projeto="${projeto}">
                     <i class="fas fa-robot"></i>
+                  </button>
+                  <button class="btn btn-outline-secondary btn-sm btn-colar-dtq" title="Colar texto para análise (sem procurar o documento)"
+                    onclick="colarTextoDtq(this)">
+                    <i class="fas fa-paste"></i>
                   </button>
                 </td>
               </tr>
@@ -2776,7 +2784,14 @@
       btnConfirmar.className = 'btn btn-primary btn-sm';
       btnConfirmar.innerHTML = '<i class="fas fa-robot me-1"></i>Analisar';
 
+      const btnColar = document.createElement('button');
+      btnColar.type = 'button';
+      btnColar.className = 'btn btn-outline-secondary btn-sm';
+      btnColar.innerHTML = '<i class="fas fa-paste me-1"></i>Colar texto';
+      btnColar.addEventListener('click', () => { modal.hide(); setTimeout(() => colarTextoDtq(btn), 300); });
+
       mFooter.appendChild(btnCancelar);
+      mFooter.appendChild(btnColar);
       mFooter.appendChild(btnDebug);
       mFooter.appendChild(btnConfirmar);
 
@@ -3040,7 +3055,114 @@
     }
   } // fim _executarAnaliseDestaque
 
+  // ── Colar texto: analisa o DTQ com o texto colado pelo usuário, sem buscar documento ──
+  function colarTextoDtq(btnEl) {
+    const td = btnEl.closest('td');
+    const btnRow = (td && td.querySelector('[onclick^="analisarDestaque"]')) || btnEl;
+    const numero    = btnRow.dataset.numero    || '';
+    const descricao = btnRow.dataset.descricao || '';
+    const projeto   = btnRow.dataset.projeto   || '';
+    const idPrincipal = btnRow.dataset.idPrincipal || '';
+    const ehEmenda  = /emenda|emd|subemenda/i.test(descricao);
+
+    document.getElementById('modal-colar-dtq')?.remove();
+    const modalEl = document.createElement('div');
+    modalEl.id = 'modal-colar-dtq';
+    modalEl.className = 'modal fade';
+    modalEl.setAttribute('tabindex', '-1');
+    modalEl.innerHTML = `
+      <div class="modal-dialog modal-lg"><div class="modal-content">
+        <div class="modal-header bg-primary text-white">
+          <h6 class="modal-title"><i class="fas fa-paste me-1"></i>Colar texto para análise</h6>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal"></button>
+        </div>
+        <div class="modal-body">
+          <p class="small text-muted mb-2"><strong class="cx-num"></strong> — <span class="cx-desc"></span></p>
+          <label class="form-label small mb-1 cx-label"></label>
+          <textarea class="form-control cx-texto" rows="12" style="font-size:0.85rem;"></textarea>
+          <div class="small text-muted mt-1"><span class="cx-cont">0</span> caracteres</div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-outline-secondary btn-sm cx-clip"><i class="fas fa-clipboard me-1"></i>Colar da área de transferência</button>
+          <button type="button" class="btn btn-secondary btn-sm" data-bs-dismiss="modal">Cancelar</button>
+          <button type="button" class="btn btn-primary btn-sm cx-analisar"><i class="fas fa-robot me-1"></i>Analisar</button>
+        </div>
+      </div></div>`;
+    document.body.appendChild(modalEl);
+    modalEl.querySelector('.cx-num').textContent = numero;
+    modalEl.querySelector('.cx-desc').textContent = descricao;
+    modalEl.querySelector('.cx-label').textContent = ehEmenda
+      ? 'Cole aqui o texto da emenda:'
+      : 'Cole aqui o trecho destacado (artigo, inciso, parágrafo…):';
+    const ta = modalEl.querySelector('.cx-texto');
+    const cont = modalEl.querySelector('.cx-cont');
+    ta.placeholder = 'Ctrl+V para colar…';
+    ta.addEventListener('input', () => { cont.textContent = ta.value.length; });
+
+    const bClip = modalEl.querySelector('.cx-clip');
+    if (!(navigator.clipboard && navigator.clipboard.readText)) bClip.style.display = 'none';
+    bClip.addEventListener('click', async () => {
+      try { ta.value = await navigator.clipboard.readText(); cont.textContent = ta.value.length; ta.focus(); }
+      catch(e) { alert('Não foi possível ler a área de transferência. Use Ctrl+V na caixa de texto.'); }
+    });
+
+    document.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
+    document.body.classList.remove('modal-open');
+    const modal = new bootstrap.Modal(modalEl, {backdrop: true, keyboard: true});
+    modalEl.addEventListener('shown.bs.modal', () => ta.focus());
+    modalEl.addEventListener('hidden.bs.modal', () => {
+      modalEl.remove();
+      document.querySelectorAll('.modal-backdrop').forEach(el => el.remove());
+      document.body.classList.remove('modal-open');
+      document.body.style.removeProperty('overflow');
+      document.body.style.removeProperty('padding-right');
+    });
+    setTimeout(() => modal.show(), 50);
+
+    const bAn = modalEl.querySelector('.cx-analisar');
+    bAn.addEventListener('click', async () => {
+      const trecho = ta.value.trim();
+      if (!trecho) { alert('Cole o texto antes de analisar.'); ta.focus(); return; }
+      bAn.disabled = true;
+      bAn.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Analisando...';
+      try {
+        const r = await fetch('/analisar_destaque', {
+          method: 'POST', credentials: 'same-origin',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({id_principal: idPrincipal, descricao, numero, projeto,
+            label_documento: 'Texto colado', trecho_manual: trecho})
+        });
+        const j = await r.json();
+        if (!j.resumo) { alert('Erro: ' + (j.error || 'Falha na análise')); return; }
+        let box = document.getElementById('analise-destaque-' + numero.replace(/\s/g, '-'));
+        const ntr = btnRow.closest('tr')?.nextElementSibling;
+        const boxLinha = ntr ? ntr.querySelector('[id^="analise-destaque-"]') : null;
+        if (boxLinha) box = boxLinha;
+        if (!box) {
+          box = document.createElement('div');
+          box.id = 'analise-destaque-' + numero.replace(/\s/g, '-');
+          btnRow.closest('td')?.appendChild(box);
+        }
+        const agora = new Date();
+        const p2 = n => String(n).padStart(2, '0');
+        _montarBoxDtqSalvo(box, btnRow, {
+          resumo: j.resumo, doc_usado: j.doc_usado || 'Texto colado',
+          salvo_em: `${agora.getFullYear()}-${p2(agora.getMonth()+1)}-${p2(agora.getDate())} ${p2(agora.getHours())}:${p2(agora.getMinutes())}`,
+          salvo_por: ''
+        });
+        box.style.display = 'block';
+        modal.hide();
+      } catch(e) {
+        alert('Erro: ' + e.message);
+      } finally {
+        bAn.disabled = false;
+        bAn.innerHTML = '<i class="fas fa-robot me-1"></i>Analisar';
+      }
+    });
+  }
+
   // Expõe funções no escopo global para uso em onclick dinâmico
+  window.colarTextoDtq           = colarTextoDtq;
   window.analisarDestaque        = analisarDestaque;
   window._executarAnaliseDestaque = _executarAnaliseDestaque;
   window.gerarQuadroDTQ          = gerarQuadroDTQ;

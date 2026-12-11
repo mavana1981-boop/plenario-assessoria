@@ -5154,7 +5154,7 @@ def _analisar_destaque_impl():
     url_emenda_sel = data.get('url_emenda', '')  # URL específica da emenda selecionada
     num_emenda_sel = data.get('num_emenda', '')
 
-    if eh_emenda and id_principal and not trecho_manual:
+    if eh_emenda and (id_principal or trecho_manual):
         # Usa o número enviado pelo frontend (já extraído corretamente do título do DTQ)
         num_emenda_desc = num_emenda_sel or ''
 
@@ -5167,8 +5167,12 @@ def _analisar_destaque_impl():
 
         logger.info(f"Analisando emenda nº '{num_emenda_desc}' (frontend enviou: '{num_emenda_sel}') | descrição: {descricao}")
 
+        # Texto colado pelo usuário: analisa direto, sem buscar documento
+        if trecho_manual:
+            texto_emenda = trecho_manual
+            label_emenda = (f"Emenda nº {num_emenda_desc}" if num_emenda_desc else 'Emenda') + ' (texto colado)'
         # Se frontend passou URL específica, usa ela
-        if url_emenda_sel:
+        elif url_emenda_sel:
             texto_emenda = extrair_texto_documento(url_emenda_sel) or ''
             label_emenda = f"Emenda nº {num_emenda_desc}" if num_emenda_desc else 'Emenda selecionada'
         else:
