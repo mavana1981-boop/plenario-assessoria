@@ -1920,6 +1920,22 @@ def fetch_pauta(evento_id, force_reload=False):
         itens = []
         vistos_ids = set()
 
+        # Pauta salva anteriormente: rede de segurança para itens do PDF que não
+        # vierem da página da Câmara nesta atualização (ex.: a matéria em votação,
+        # que muda de seção na página). Assim nada some da pauta ao atualizar.
+        anteriores_por_codigo = {}
+        try:
+            c.execute("SELECT json_pauta FROM pauta_cache_db WHERE evento_id = ?", (evento_id,))
+            row_ant = c.fetchone()
+            if row_ant and row_ant[0]:
+                for it_ant in json.loads(row_ant[0]):
+                    cod_ant = it_ant.get('projeto_original') or it_ant.get('projeto') or ''
+                    cod_ant = cod_ant.split(' ao ')[0]
+                    if cod_ant and it_ant.get('id_principal'):
+                        anteriores_por_codigo[_normalizar_codigo(cod_ant)] = it_ant
+        except Exception as e:
+            logger.warning(f"Não foi possível ler a pauta anterior (não crítico): {e}")
+
         if ordem_oficial:
             # PASSO 3a: PDF como base — cria item para cada código do PDF em ordem
 
@@ -2024,8 +2040,22 @@ def fetch_pauta(evento_id, force_reload=False):
                                 logger.warning(f"REQSN: PL {num_ref}/{ano_ref} não encontrado na API")
                         except Exception as e:
                             logger.warning(f"Erro buscar PL para REQSN {cod_pdf}: {e}")
+                elif cod_pdf in anteriores_por_codigo:
+                    # Não veio da página agora, mas já estava na pauta: mantém
+                    ant = dict(anteriores_por_codigo[cod_pdf])
+                    id_p = str(ant.get('id_principal'))
+                    if id_p in vistos_ids:
+                        continue
+                    vistos_ids.add(id_p)
+                    key = f"PROP_{id_p}"
+                    ant['ordem'] = str(len(itens) + 1)
+                    for campo in ('resumo_materia', 'orientacao', 'resumo_parecer', 'saved_by', 'saved_at'):
+                        if key in notas and campo in notas[key]:
+                            ant[campo] = notas[key][campo]
+                    itens.append(ant)
+                    logger.warning(f"PDF item '{cod_pdf}' não veio da página — mantido da pauta anterior")
                 else:
-                    # Item do PDF não encontrado na API — ignora
+                    # Item do PDF não encontrado na API nem na pauta anterior — ignora
                     logger.warning(f"PDF item '{cod_pdf}' não na API — ignorado")
 
             # Itens da API não encontrados no PDF — insere na posição correta

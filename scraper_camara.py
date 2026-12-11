@@ -113,6 +113,40 @@ def buscar_id_proposicao_por_codigo(codigo):
         logger.warning(f"⚠️ Erro ao buscar idProposicao para {codigo}: {e}")
         return None
 
+def _lista_da_secao(soup, h2, secao_nome):
+    """Acha a <ul class="l-pauta__lista"> de uma seção da página do evento.
+
+    Seções recolhíveis têm um botão de toggle apontando para um div de collapse.
+    A seção "Propostas em análise" (matéria sendo votada agora) vem aberta e SEM
+    esse botão — nesse caso a lista está logo depois do h2, antes do próximo h2.
+    """
+    # Só vale o botão que está ANTES do próximo título de seção (senão pegaria
+    # o botão da seção seguinte)
+    botao_toggle = None
+    for el in h2.find_all_next():
+        if el.name == "h2" and "info-reveal__title" in (el.get("class") or []):
+            break
+        if el.name == "button" and "info-reveal__toggle-button" in (el.get("class") or []):
+            botao_toggle = el
+            break
+    target_id = botao_toggle.get("data-target") if botao_toggle else None
+    if target_id:
+        div_collapse = soup.find("div", id=target_id.replace("#", ""))
+        if div_collapse:
+            ul = div_collapse.find("ul", class_="l-pauta__lista")
+            if ul:
+                return ul
+
+    # Sem toggle (ou toggle quebrado): procura a lista entre este h2 e o próximo h2 de seção
+    logger.info(f"ℹ️ Seção '{secao_nome}' sem toggle — buscando a lista logo após o título")
+    for el in h2.find_all_next():
+        if el.name == "h2" and "info-reveal__title" in (el.get("class") or []):
+            break
+        if el.name == "ul" and "l-pauta__lista" in (el.get("class") or []):
+            return el
+    return None
+
+
 # -----------------------------------------------------------------------------
 # FUNÇÃO PRINCIPAL DE SCRAPING
 # -----------------------------------------------------------------------------
@@ -148,7 +182,10 @@ def obter_itens_pauta(id_evento):
         logger.info(f"Processando seção: '{texto_raw}' -> '{texto_limpo}'")
 
         # Normalizar o nome da seção
-        if "previstas" in texto_limpo:
+        if "em análise" in texto_limpo or "em analise" in texto_limpo:
+            # Matéria que está sendo discutida/votada agora no Plenário
+            secao_nome = "Proposta em Análise"
+        elif "previstas" in texto_limpo:
             secao_nome = "Proposta Prevista"
         elif "não analisadas" in texto_limpo:
             secao_nome = "Proposta Não Analisada"
@@ -157,26 +194,9 @@ def obter_itens_pauta(id_evento):
         else:
             secao_nome = texto_limpo.title()
 
-        # Encontrar o botão de toggle próximo ao h2 para identificar o target do collapse
-        botao_toggle = h2.find_next_sibling("button", class_="info-reveal__toggle-button")
-        if not botao_toggle:
-            logger.warning(f"⚠️ Nenhum botão de toggle encontrado para a seção '{secao_nome}'. Pulando...")
-            continue
-
-        target_id = botao_toggle.get("data-target")
-        if not target_id:
-            logger.warning(f"⚠️ Botão de toggle sem data-target para a seção '{secao_nome}'. Pulando...")
-            continue
-
-        # Encontrar o div de collapse com esse ID e a ul dentro dele
-        div_collapse = soup.find("div", id=target_id.replace("#", ""))
-        if not div_collapse:
-            logger.warning(f"⚠️ Div de collapse '{target_id}' não encontrado para a seção '{secao_nome}'. Pulando...")
-            continue
-
-        ul_lista = div_collapse.find("ul", class_="l-pauta__lista")
+        ul_lista = _lista_da_secao(soup, h2, secao_nome)
         if not ul_lista:
-            logger.warning(f"⚠️ Nenhuma lista <ul class='l-pauta__lista'> encontrada no collapse '{target_id}' para a seção '{secao_nome}'. Pulando...")
+            logger.warning(f"⚠️ Nenhuma lista <ul class='l-pauta__lista'> encontrada para a seção '{secao_nome}'. Pulando...")
             continue
 
         logger.info(f"Associada seção '{secao_nome}' à lista com {len(ul_lista.find_all('li', class_='l-pauta__item'))} itens.")
