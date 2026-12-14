@@ -268,18 +268,22 @@
         onclick="abrirModalBuscarProposicao()">
         <i class="fas fa-search me-2"></i>Buscar Proposição
       </button>
-      <button class="btn btn-sm mb-3 ms-2 text-white"
-        style="background:linear-gradient(135deg,#6f42c1,#4a2a8a);"
-        onclick="abrirModalReordenar()"
-        title="Reordenar manualmente os itens da pauta quando a ordem divergir do site da Câmara">
-        <i class="fas fa-arrows-alt-v me-2"></i>Reordenar Itens
-      </button>
-      <button class="btn btn-sm mb-3 ms-2 text-white"
-        style="background:linear-gradient(135deg,#4a2a8a,#2c1a5a);"
-        onclick="document.getElementById('input-pdf-ordenar').click()"
-        title="Envie o PDF da Ordem do Dia da Câmara: o app coloca os itens na ordem do PDF para você conferir e salvar">
-        <i class="fas fa-file-pdf me-2"></i>Ordenar Itens com PDF
-      </button>
+      <div class="dropdown d-inline-block mb-3 ms-2">
+        <button class="btn btn-sm text-white dropdown-toggle" type="button"
+          id="btnReordenarMenu" data-bs-toggle="dropdown" aria-expanded="false"
+          style="background:linear-gradient(135deg,#6f42c1,#4a2a8a);"
+          title="Reordenar os itens da pauta quando a ordem divergir do site da Câmara">
+          <i class="fas fa-arrows-alt-v me-2"></i>Reordenar Itens
+        </button>
+        <ul class="dropdown-menu" aria-labelledby="btnReordenarMenu">
+          <li><a class="dropdown-item" href="#" onclick="event.preventDefault();abrirModalReordenar()">
+            <i class="fas fa-grip-vertical me-2 text-secondary"></i>Reordenar manualmente</a></li>
+          <li><a class="dropdown-item" href="#"
+            onclick="event.preventDefault();document.getElementById('input-pdf-ordenar').click()"
+            title="Envie o PDF da Ordem do Dia da Câmara: o app coloca os itens na ordem do PDF para você conferir e salvar">
+            <i class="fas fa-file-pdf me-2 text-danger"></i>Ordenar com PDF</a></li>
+        </ul>
+      </div>
       <input type="file" id="input-pdf-ordenar" accept="application/pdf,.pdf" style="display:none"
         onchange="ordenarItensComPdf(this)">
       {% endif %}
