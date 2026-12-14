@@ -7380,6 +7380,68 @@ def reordenar_pauta(evento_id):
         return jsonify({'error': str(e)}), 500
 
 
+@app.route('/ordenar_pauta_pdf/<int:evento_id>', methods=['POST'])
+@login_required
+def ordenar_pauta_pdf(evento_id):
+    """Recebe o PDF da Ordem do Dia (upload do usuário), extrai a sequência
+    numerada dos itens e devolve a ordem proposta (lista de id_principal) para
+    o usuário conferir no modal de reordenação. Não grava nada: quem salva é
+    /reordenar_pauta, quando o usuário confirma."""
+    if current_user.categoria == 'restrito':
+        return jsonify({'error': 'Sem permissão'}), 403
+    arq = request.files.get('pdf')
+    if not arq or not arq.filename:
+        return jsonify({'error': 'Envie o PDF da pauta'}), 400
+    conteudo = arq.read()
+    if len(conteudo) > 20 * 1024 * 1024:
+        return jsonify({'error': 'PDF muito grande (máx. 20 MB)'}), 400
+    if not conteudo.startswith(b'%PDF'):
+        return jsonify({'error': 'O arquivo enviado não é um PDF'}), 400
+
+    import ordenar_pdf
+    try:
+        itens_pdf = ordenar_pdf.extrair_itens_texto(ordenar_pdf.texto_do_pdf(conteudo))
+    except Exception as e:
+        logger.error(f'ordenar_pauta_pdf: falha ao ler PDF: {e}')
+        return jsonify({'error': f'Não consegui ler o PDF: {e}'}), 400
+    if not itens_pdf:
+        return jsonify({'error': 'Nenhum item numerado da Ordem do Dia encontrado no PDF'}), 422
+
+    conn = get_conn()
+    c = conn.cursor()
+    try:
+        c.execute("SELECT json_pauta FROM pauta_cache_db WHERE evento_id = ?", (evento_id,))
+        row = c.fetchone()
+    finally:
+        conn.close()
+    if not row:
+        return jsonify({'error': 'Cache da pauta não encontrado — carregue a pauta antes de ordenar'}), 404
+    itens = json.loads(row[0])
+
+    res = ordenar_pdf.casar_com_pauta(itens_pdf, itens)
+    por_id = {str(it.get('id_principal', '')): it for it in itens}
+    num_por_id = {c_['id']: c_['num'] for c_ in res['casados']}
+    lista = []
+    for idp in res['ordem_ids']:
+        it = por_id.get(idp, {})
+        lista.append({
+            'id': idp,
+            'projeto': it.get('projeto') or it.get('projeto_original') or '(sem código)',
+            'ementa': (it.get('ementa') or '')[:140],
+            'num_pdf': num_por_id.get(idp),
+        })
+    logger.info(f"ordenar_pauta_pdf evento {evento_id}: PDF {len(itens_pdf)} itens, "
+                f"casados {len(res['casados'])}, faltando {len(res['faltando_no_app'])}, "
+                f"fora {len(res['fora_do_pdf'])}")
+    return jsonify({
+        'ok': True,
+        'total_pdf': len(itens_pdf),
+        'itens': lista,
+        'faltando_no_app': res['faltando_no_app'],
+        'fora_do_pdf': res['fora_do_pdf'],
+    })
+
+
 @app.route('/extra_pauta/<int:evento_id>', methods=['GET'])
 @login_required
 def listar_extra_pauta(evento_id):
