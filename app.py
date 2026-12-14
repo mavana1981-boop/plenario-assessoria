@@ -1087,6 +1087,54 @@ def extrair_ref_pl(projeto, ementa):
         return f"{projeto_base} ao {sigla} {num}/{ano}"
     return projeto_base
 
+# Itens de "Redação Final" identificados no PDF da pauta, por evento
+# (preenchido por buscar_ordem_oficial, lido por fetch_pauta)
+_REDACAO_FINAL_POR_EVENTO = {}
+_rf_backfill_tentado = set()
+
+_RE_REDACAO_FINAL = re.compile(
+    r'Reda[cç][aã]o\s+Final\s+(?:[aà]o?|d[oa])\s+'
+    r'(PROJETO\s+DE\s+LEI\s+DE\s+CONVERS[AÃ]O'
+    r'|PROJETO\s+DE\s+LEI\s+COMPLEMENTAR'
+    r'|PROJETO\s+DE\s+LEI'
+    r'|PROPOSTA\s+DE\s+EMENDA\s+[AÀ]\s+CONSTITUI[CÇ][AÃ]O'
+    r'|PROJETO\s+DE\s+DECRETO\s+LEGISLATIVO'
+    r'|PROJETO\s+DE\s+RESOLU[CÇ][AÃ]O)'
+    r'\s+N[º°o.]?\s*([\d.]+)(?:\s*[-–]\s*[A-Z])?,?\s*[Dd][Ee]\s+(\d{4})',
+    re.IGNORECASE
+)
+
+
+def _codigos_redacao_final(texto):
+    """Códigos normalizados dos itens de votação de Redação Final no texto do PDF.
+    Ex.: 'Redação Final ao Projeto de Lei nº 1.234-A, de 2024' → 'PL1234/2024'."""
+    codigos = set()
+    for m in _RE_REDACAO_FINAL.finditer(texto or ''):
+        tipo = re.sub(r'\s+', ' ', m.group(1).upper())
+        if 'CONVERS' in tipo:          sigla = 'PLV'
+        elif 'COMPLEMENTAR' in tipo:   sigla = 'PLP'
+        elif 'EMENDA' in tipo:         sigla = 'PEC'
+        elif 'DECRETO' in tipo:        sigla = 'PDL'
+        elif 'RESOLU' in tipo:         sigla = 'PRC'
+        else:                          sigla = 'PL'
+        codigos.add(_normalizar_codigo(f"{sigla} {m.group(2).replace('.', '')}/{m.group(3)}"))
+    return codigos
+
+
+def _marcar_redacao_final(itens, codigos_rf, api_por_codigo=None):
+    """Marca item['redacao_final'] = True nos itens que são só votação de Redação Final."""
+    api_por_codigo = api_por_codigo or {}
+    for it in itens:
+        base = (it.get('projeto_original') or it.get('projeto') or '').split(' ao ')[0]
+        cod = _normalizar_codigo(base) if base else ''
+        it['redacao_final'] = bool(
+            (cod and cod in codigos_rf)
+            or (api_por_codigo.get(cod) or {}).get('redacao_final')
+            or it.get('redacao_final')
+        )
+    return itens
+
+
 def buscar_ordem_oficial(evento_id, data_evento=''):
     """
     Extrai a ordem oficial dos itens diretamente do PDF de pauta da sessão.
@@ -1283,6 +1331,13 @@ def buscar_ordem_oficial(evento_id, data_evento=''):
                 if chave not in ordem:
                     ordem[chave] = num
                     logger.info(f"  Item {num} (Redação Final): {sigla} {num_p}/{ano} → {chave}")
+
+        # Guarda os itens de Redação Final para a tela marcar/colorir
+        try:
+            _REDACAO_FINAL_POR_EVENTO[str(evento_id)] = _codigos_redacao_final(texto_total)
+            logger.info(f"Itens de Redação Final no PDF: {sorted(_REDACAO_FINAL_POR_EVENTO[str(evento_id)])}")
+        except Exception as e:
+            logger.warning(f"Falha ao identificar Redação Final (não crítico): {e}")
 
         # Fallback robusto: extrai ordem de qualquer linha "N. TIPO Nº X/ANO" no texto
         # Sobrescreve posições PEND (não identificadas pelo parser centralizado)
@@ -1922,6 +1977,28 @@ def fetch_pauta(evento_id, force_reload=False):
                         item['resumo_parecer'] = notas[key].get('resumo_parecer', item.get('resumo_parecer', ''))
                         item['saved_by']       = notas[key].get('saved_by', item.get('saved_by', ''))
                         item['saved_at']       = notas[key].get('saved_at', item.get('saved_at', ''))
+                # Pauta salva antes da marcação de Redação Final: marca uma vez
+                # (lê só o PDF da pauta) e grava de volta no banco
+                if itens and any('redacao_final' not in it for it in itens) \
+                        and cache_key not in _rf_backfill_tentado:
+                    _rf_backfill_tentado.add(cache_key)
+                    try:
+                        _REDACAO_FINAL_POR_EVENTO.pop(cache_key, None)
+                        data_bf = ''
+                        try:
+                            r_bf = requests.get(f"https://dadosabertos.camara.leg.br/api/v2/eventos/{evento_id}", timeout=8)
+                            if r_bf.ok:
+                                data_bf = r_bf.json().get('dados', {}).get('dataHoraInicio', '')[:10]
+                        except Exception:
+                            pass
+                        buscar_ordem_oficial(evento_id, data_bf)
+                        if cache_key in _REDACAO_FINAL_POR_EVENTO:
+                            _marcar_redacao_final(itens, _REDACAO_FINAL_POR_EVENTO[cache_key])
+                            c.execute("UPDATE pauta_cache_db SET json_pauta = ? WHERE evento_id = ?",
+                                      (json.dumps(itens), evento_id))
+                            conn.commit()
+                    except Exception as e:
+                        logger.warning(f"Marcação de Redação Final na pauta salva falhou (não crítico): {e}")
                 pauta_cache[cache_key] = {'timestamp': now, 'itens': itens}
                 conn.close()
                 return itens, True
@@ -1939,6 +2016,7 @@ def fetch_pauta(evento_id, force_reload=False):
             pass
 
         # PASSO 1: PDF define a ordem e quantidade — fonte de verdade
+        _REDACAO_FINAL_POR_EVENTO.pop(str(evento_id), None)
         ordem_oficial = buscar_ordem_oficial(evento_id, data_ev)
         logger.info(f"PDF: {len(ordem_oficial)} itens extraídos")
 
@@ -2185,6 +2263,12 @@ def fetch_pauta(evento_id, force_reload=False):
                 })
 
         logger.info(f"✅ Total final: {len(itens)} itens | PDF={len(ordem_oficial)} | API={len(api_por_codigo)}")
+
+        # Marca os itens que são só votação de Redação Final
+        try:
+            _marcar_redacao_final(itens, _REDACAO_FINAL_POR_EVENTO.get(str(evento_id), set()), api_por_codigo)
+        except Exception as e:
+            logger.warning(f"_marcar_redacao_final falhou (não crítico): {e}")
 
         # Enriquece ementas truncadas pela API de listagem (busca individual por id).
         # Falha silenciosa — se não conseguir, mantém o que veio.

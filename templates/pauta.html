@@ -82,6 +82,18 @@
     /* Filtro por responsável */
     .filtro-responsavel-wrap select { max-width: 200px; }
     .item-card.filtrado-oculto { display: none !important; }
+    /* Itens só de votação de Redação Final */
+    .item-card.item-redacao-final {
+      background: #F3EEFB; border-left: 5px solid #7B4FBF; border-radius: 6px;
+    }
+    .item-card.item-redacao-final .item-header,
+    .item-card.item-redacao-final .item-header:hover { color: #5B2E9E; }
+    .card.item-redacao-final { background: #F3EEFB; border-left: 5px solid #7B4FBF !important; }
+    .tag-redacao-final {
+      display: inline-block; background: #7B4FBF; color: #fff; font-size: 0.72rem;
+      font-weight: 700; letter-spacing: .02em; padding: 0.15em 0.5em; border-radius: 0.3rem;
+      vertical-align: middle; text-transform: uppercase;
+    }
   </style>
 </head>
 
@@ -308,12 +320,12 @@
     </div>
     {% if itens %}
       {% for item in itens %}
-      <div class="card mb-2 shadow-sm">
+      <div class="card mb-2 shadow-sm{{ ' item-redacao-final' if item.redacao_final else '' }}">
         <div class="card-body py-2 px-3">
           <div class="d-flex align-items-start gap-2">
             <span class="badge bg-secondary" style="min-width:28px;text-align:center;">{{ item.ordem }}</span>
             <div style="flex:1;">
-              <strong>{{ item.projeto }}</strong>
+              {% if item.redacao_final %}<span class="tag-redacao-final" title="Votação apenas da Redação Final">Redação Final</span> {% endif %}<strong>{{ item.projeto }}</strong>
               <span class="resultado-item" data-resultado-id="{{ item.id_principal }}">{% if item.resultado %}{% set r = item.resultado %}<span class="badge bg-{{ r.cor }}{{ ' text-dark' if r.cor in ['warning','light','info'] else '' }} ms-1" title="{{ r.detalhe }}"><i class="fas fa-gavel me-1"></i>{{ r.rotulo }}{% if r.placar %} — {{ r.placar }}{% endif %}</span>{% endif %}</span>
               <div class="text-muted" style="font-size:0.82rem;">
                 {% if item.relator and item.relator != 'Não atribuído' %}
@@ -335,12 +347,12 @@
     {% else %}
     {% if itens %}
       {% for item in itens %}
-      <div class="item-card mb-3" data-id-principal="{{ item.id_principal }}" data-responsavel="{{ item.responsavel_username or '' }}">
+      <div class="item-card mb-3{{ ' item-redacao-final' if item.redacao_final else '' }}" data-id-principal="{{ item.id_principal }}" data-responsavel="{{ item.responsavel_username or '' }}"{% if item.redacao_final %} data-redacao-final="1"{% endif %}>
         <div class="card-body">
           <div class="item-header" data-bs-toggle="collapse" data-bs-target="#col-{{ item.ordem }}-{{ item.id_principal }}" aria-expanded="false">
             <div>
               <i class="fas fa-file-alt text-primary me-2"></i>
-              Item {{ item.ordem }} — <strong>{{ item.projeto }}</strong> — <strong>Autor:</strong>
+              Item {{ item.ordem }} — {% if item.redacao_final %}<span class="tag-redacao-final" title="Votação apenas da Redação Final">Redação Final</span> {% endif %}<strong>{{ item.projeto }}</strong> — <strong>Autor:</strong>
               <span class="span-autor" id="autor-{{ item.id_principal }}" data-id="{{ item.id_principal }}">{% set partes = item.autor.split(', ') %}{% if partes|length > 2 %}{{ partes[:2]|join(', ') }} e outros.{% else %}{{ item.autor }}{% endif %}</span>
               <span class="badge secao-badge 
                 {{ 'bg-primary' if item.status in ['Proposta em Análise', 'Propostas em Análise'] else 
@@ -1676,7 +1688,7 @@
               data-autor="{{ item.autor }}"
               data-relator="{{ item.relator }}"
               data-orientacao="{{ item.orientacao or '' }}">
-              Item {{ item.ordem }} — {{ item.projeto }}
+              Item {{ item.ordem }} — {% if item.redacao_final %}Redação Final — {% endif %}{{ item.projeto }}
             </option>
             {% endfor %}
           </select>
@@ -1832,6 +1844,7 @@
       ordem:                  {{ item.ordem | tojson }},
       id_principal:           {{ item.id_principal | tojson }},
       projeto:                {{ item.projeto | tojson }},
+      redacao_final:          {{ (item.redacao_final or false) | tojson }},
       ementa:                 {{ item.ementa | tojson }},
       autor:                  {{ item.autor | tojson }},
       relator:                {{ item.relator | tojson }},
@@ -3513,7 +3526,7 @@ window._abrirPautaBanner=function(){
   const itens=(window.ITENS_DATA||[]).filter(it=>{
     const p=it.projeto_original||it.projeto||'';
     const naoEhReq=/^REQ\s|^RQS\s|^RQU\s|^REC\s/i.test(p);
-    const naoEhRedacao=/Reda[cç][aã]o Final/i.test(it.projeto);
+    const naoEhRedacao=it.redacao_final||/Reda[cç][aã]o Final/i.test(it.projeto);
     return !naoEhReq && !naoEhRedacao;
   });
   if(itens.length===0){

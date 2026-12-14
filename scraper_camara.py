@@ -336,9 +336,13 @@ def obter_itens_pauta(id_evento):
                 ementa_final = info_extra["ementa"] or ementa_html
                 url_inteiro_teor = info_extra["urlInteiroTeor"]
 
+                # Item só de votação da Redação Final (ex.: "Redação Final ao PL ...")
+                redacao_final = bool(re.search(r"(?<!aguardando )reda[cç][aã]o\s+final", li.get_text(" ", strip=True), re.I))
+
                 itens.append({
                     "id_principal": id_prop,
                     "codigo": codigo,
+                    "redacao_final": redacao_final,
                     "ementa": ementa_final,
                     "autores": autores,
                     "relator": relator or "Não atribuído",
