@@ -364,9 +364,9 @@ def exportar_pauta(evento_id):
             fontSize=8, leading=11, alignment=1, fontName="Helvetica-Bold",
             wordWrap="CJK")
 
-        # Itens só de votação de Redação Final: etiqueta roxa + fundo lilás
-        COR_RF_HEX = "5B2E9E"
-        COR_RF_BG  = colors.HexColor("#F3EEFB")
+        # Itens só de votação de Redação Final: etiqueta e fundo cinza claro
+        COR_RF_HEX = "777777"
+        COR_RF_BG  = colors.HexColor("#F2F2F2")
         linhas_rf  = []
 
         tdata = [[
@@ -449,7 +449,7 @@ def exportar_pauta(evento_id):
             ("RIGHTPADDING",  (0,0),(-1,-1), 4),
         ]
             + [("BACKGROUND", (0,r),(-1,r), COR_RF_BG) for r in linhas_rf]
-            + [("LINEBEFORE", (0,r),(0,r), 3, colors.HexColor(f"#{COR_RF_HEX}")) for r in linhas_rf]
+            + [("LINEBEFORE", (0,r),(0,r), 3, colors.HexColor("#C4C4C4")) for r in linhas_rf]
         ))
         story.append(tbl)
         story.append(PageBreak())
