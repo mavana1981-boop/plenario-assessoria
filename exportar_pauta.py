@@ -364,6 +364,11 @@ def exportar_pauta(evento_id):
             fontSize=8, leading=11, alignment=1, fontName="Helvetica-Bold",
             wordWrap="CJK")
 
+        # Itens só de votação de Redação Final: etiqueta roxa + fundo lilás
+        COR_RF_HEX = "5B2E9E"
+        COR_RF_BG  = colors.HexColor("#F3EEFB")
+        linhas_rf  = []
+
         tdata = [[
             Paragraph("<b>Nº</b>",         sTabNum),
             Paragraph("<b>Proposição</b>",  sTabProj),
@@ -386,6 +391,8 @@ def exportar_pauta(evento_id):
             relator_esc    = _sax.escape(relator_str[:80]) if relator_str and relator_str != "Não atribuído" else ""
 
             proj_xml = f'<b><font size="10">{proj_txt}</font></b>'
+            if it.get("redacao_final"):
+                proj_xml = f'<b><font size="8" color="#{COR_RF_HEX}">REDAÇÃO FINAL</font></b><br/>' + proj_xml
             if primeiro_autor or relator_esc:
                 proj_xml += '<br/><br/>'
             if primeiro_autor:
@@ -417,6 +424,8 @@ def exportar_pauta(evento_id):
             else:
                 ori_xml = "—"
 
+            if it.get("redacao_final"):
+                linhas_rf.append(len(tdata))
             tdata.append([
                 Paragraph(str(it.get("ordem","—")), sTabNum),
                 Paragraph(proj_xml, sTabProj),
@@ -438,7 +447,10 @@ def exportar_pauta(evento_id):
             ("BOTTOMPADDING", (0,0),(-1,-1), 6),
             ("LEFTPADDING",   (0,0),(-1,-1), 4),
             ("RIGHTPADDING",  (0,0),(-1,-1), 4),
-        ]))
+        ]
+            + [("BACKGROUND", (0,r),(-1,r), COR_RF_BG) for r in linhas_rf]
+            + [("LINEBEFORE", (0,r),(0,r), 3, colors.HexColor(f"#{COR_RF_HEX}")) for r in linhas_rf]
+        ))
         story.append(tbl)
         story.append(PageBreak())
 
@@ -498,7 +510,11 @@ def exportar_pauta(evento_id):
                 ori_cell = Paragraph("", sNormal)
 
             cab_tbl = Table([[
-                Paragraph(f'<font color="#0D2B5E"><b>Item {it.get("ordem","—")} — {projeto}</b></font>', sHeadItem),
+                Paragraph(
+                    (f'<font color="#{COR_RF_HEX}"><b>Item {it.get("ordem","—")} — Redação Final — {projeto}</b></font>'
+                     if it.get("redacao_final") else
+                     f'<font color="#0D2B5E"><b>Item {it.get("ordem","—")} — {projeto}</b></font>'),
+                    sHeadItem),
                 ori_cell,
             ]], colWidths=[doc.width * 0.72, doc.width * 0.28])
             cab_tbl.setStyle(TableStyle([
