@@ -110,3 +110,15 @@ def test_votacao_nominal_dtq_com_partido_e_objeto_no_aviso():
     assert tipo == 'votacao'
     assert '_DTQ 14 (BLOCO UNIÃO)_ - PEC 9/2026' in msg
     assert 'PARTE FINAL DO § 10 DO ARTIGO 17 DA CONSTITUIÇÃO FEDERAL' in msg
+
+
+def test_votacao_nominal_de_urgencia_sem_a_palavra_requerimento():
+    tipo, msg = gerar_mensagem(
+        'Infoleg', 'Plenário: Votação nominal iniciada às 13:52 - URGÊNCIA PARA APRECIAÇÃO DO PL 2338/2023')
+    assert tipo == 'votacao'
+    assert '_Requerimento de Urgência_ - PL 2338/2023' in msg
+
+
+def test_resultado_de_urgencia_sem_a_palavra_requerimento():
+    tipo, _ = gerar_mensagem('Infoleg', 'Aprovada a urgência para apreciação do PL 2338/2023')
+    assert tipo == 'resultado_req'

@@ -125,9 +125,18 @@ def _tipo_requerimento(t):
     return ''
 
 
+def _eh_requerimento(t):
+    """O Infoleg nem sempre escreve "requerimento": "Votação nominal ... - URGÊNCIA PARA
+    APRECIAÇÃO DO PL 2338/2023" também é votação de requerimento (de urgência)."""
+    return bool('requerimento' in t or re.search(r'\breq\b', t)
+                or re.search(r'\burgencia (para|de) (a )?(apreciacao|votacao|o |a |\w{2,4} \d)', t)
+                or re.search(r'\bretirada? de pauta|\badiamento d[aeo]s? (discussao|votacao)', t)
+                or re.search(r'\bencerramento da discussao', t))
+
+
 def _objeto_votacao(t, texto_original):
     """Objeto da votação nominal, no mesmo vocabulário do modal. '' quando não dá para saber."""
-    if 'requerimento' in t or 'req ' in t:
+    if _eh_requerimento(t):
         tr = _tipo_requerimento(t)
         return f'Requerimento de {tr}' if tr else 'Requerimento'
     m = re.search(r'\b(?:dtq|dvs|destaque)\s*(?:n[º°o.]*\s*)?(\d+)(?:\s*\(([^)]{2,40})\))?', texto_original, re.I)
@@ -192,7 +201,7 @@ def classificar(titulo, texto):
         if re.search(r'(aprovad|rejeitad)[ao]s?\s+(a|as|o|os)\s+(emenda|emendas|destaque|destaques|dtq|subemenda)\b'
                      r'(?!\s+substitutiva)', t):
             return None, {}
-        if 'requerimento' in t or re.search(r'\breq\b', t):
+        if _eh_requerimento(t):
             if placar:
                 res = 'aprovado_nominal' if aprov and not rejeit else 'rejeitado_nominal'
             elif aprov and not rejeit:
@@ -299,7 +308,7 @@ def montar(tipo, item, extras):
     return ''
 
 
-VERSAO = '2'  # mude quando o reconhecimento mudar: os avisos do log são refeitos uma vez
+VERSAO = '3'  # mude quando o reconhecimento mudar: os avisos do log são refeitos uma vez
 
 ROTULOS = {
     'apresentacao': 'Apresentação', 'votacao': 'Votação nominal', 'aprovado_simbolico': 'Aprovado simbolicamente',
