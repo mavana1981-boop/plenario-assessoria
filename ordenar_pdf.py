@@ -30,6 +30,7 @@ _RE_TIPO = re.compile(
 # Início de item: "11" sozinho na linha, ou "6. Requerimento nº ..."
 _RE_NUM_SOLTO = re.compile(r'^\s*(\d{1,3})\s*$')
 _RE_NUM_PONTO = re.compile(r'^\s*(\d{1,3})\.\s+(\S.*)$')
+_RE_REQ_SN = re.compile(r'\s*Requerimento\s+(?:s\s*/\s*n|sem\s+n[uú]mero)', re.IGNORECASE)
 _RE_FIM = re.compile(r'^\s*AVISOS\s*$', re.IGNORECASE)
 
 
@@ -96,6 +97,9 @@ def extrair_itens_texto(texto):
         sigla, numero, ano = cod
         rf = bool(re.match(r'\s*Reda[cç][aã]o\s+Final', bloco, re.I))
         rotulo = f"{sigla} {numero}/{ano}" + (' (Redação Final)' if rf else '')
+        if _RE_REQ_SN.match(bloco):
+            # REQ s/nº: casa pelo PL citado (o app guarda "REQ s/nº ao PL X/AAAA")
+            rotulo = f"REQ s/nº ao {sigla} {numero}/{ano}"
         itens.append({'num': num, 'sigla': sigla, 'numero': numero, 'ano': ano,
                       'codigo': f"{sigla}{numero}/{ano}", 'rotulo': rotulo})
         ultimo = num

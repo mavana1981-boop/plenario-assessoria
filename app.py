@@ -1090,6 +1090,8 @@ def extrair_ref_pl(projeto, ementa):
 # Itens de "Redação Final" identificados no PDF da pauta, por evento
 # (preenchido por buscar_ordem_oficial, lido por fetch_pauta)
 _REDACAO_FINAL_POR_EVENTO = {}
+# Texto (ementa) de cada REQ s/nº do PDF, por evento: {evento_id: {chave_REQSN: texto}}
+_REQSN_TEXTO_POR_EVENTO = {}
 _rf_backfill_tentado = set()
 
 _RE_REDACAO_FINAL = re.compile(
@@ -1382,6 +1384,7 @@ def buscar_ordem_oficial(evento_id, data_evento=''):
         # Extrai o PL referenciado da ementa do PDF para matching com a API
         posicoes_usadas_final = {v: k for k, v in ordem.items()}
         req_sn_count = 0
+        textos_reqsn = {}
         for m in re.finditer(
             r'^(\d+)\.\s+Requerimento\s+s/n[º°]?',
             texto_total, re.MULTILINE | re.IGNORECASE
@@ -1411,6 +1414,12 @@ def buscar_ordem_oficial(evento_id, data_evento=''):
                 req_sn_count += 1
                 ordem[chave] = num
                 posicoes_usadas_final[num] = chave
+                # Guarda o texto do requerimento (até o próximo item) como ementa
+                m_fim = re.search(r'\n\s*\d{1,2}\.\s+\S|\n\s*\d{1,2}\s*\n|\n[A-ZÁÉÍÓÚÂÊÔÃÕÇ ()]{5,}\s*\n', texto_total[m.end():m.end()+1500])
+                fim = m.end() + (m_fim.start() if m_fim else 600)
+                txt = re.sub(r'\s+', ' ', texto_total[m.start():fim])
+                textos_reqsn[chave] = re.sub(r'^\d+\.\s*', '', txt).strip()
+        _REQSN_TEXTO_POR_EVENTO[str(evento_id)] = textos_reqsn
 
         # Preenche gaps de posição usando cabeçalhos de PL/PLP/PEC no texto
         # Ex: "PROJETO DE LEI Nº 5.868, DE 2025" aparece entre pos 18 e 20 → pos 19
@@ -1902,6 +1911,87 @@ def diagnostico_ementa_item(id_p, atual, timeout=8):
     return res
 
 
+def _item_reqsn(evento_id, cod_pdf, notas, vistos_ids, anteriores_reqsn):
+    """Monta o item da pauta para um REQ s/nº do PDF que não casou com a API.
+    Devolve None só se o item já estiver na lista (id repetido)."""
+    texto_pdf = _REQSN_TEXTO_POR_EVENTO.get(str(evento_id), {}).get(cod_pdf, '')
+    m_ref = re.search(r'REQSN_((PLP|PL)(\d+)/(\d{4}))', cod_pdf)
+    sigla_ref = num_ref = ano_ref = None
+    if m_ref:
+        sigla_ref, num_ref, ano_ref = m_ref.group(2), m_ref.group(3), m_ref.group(4)
+        projeto_req = f"REQ s/nº ao {sigla_ref} {num_ref}/{ano_ref}"
+    else:
+        projeto_req = "REQ s/nº"
+
+    def _com_notas(item, id_p):
+        key = f"PROP_{id_p}"
+        for campo in ('resumo_materia', 'orientacao', 'resumo_parecer', 'saved_by', 'saved_at'):
+            item[campo] = notas.get(key, {}).get(campo, item.get(campo, ''))
+        return item
+
+    # 1) Já estava salvo numa atualização anterior
+    ant = anteriores_reqsn.get(projeto_req) if m_ref else None
+    if ant:
+        id_p = str(ant.get('id_principal'))
+        if id_p in vistos_ids:
+            return None
+        vistos_ids.add(id_p)
+        logger.info(f"REQSN mantido da pauta anterior: {cod_pdf} → id={id_p}")
+        return _com_notas(dict(ant), id_p)
+
+    # 2) Busca o PL referenciado na API (a API da Câmara às vezes demora)
+    pl = None
+    if m_ref:
+        for tentativa, timeout in ((1, 10), (2, 20)):
+            try:
+                r_pl = requests.get(
+                    "https://dadosabertos.camara.leg.br/api/v2/proposicoes"
+                    f"?siglaTipo={sigla_ref}&numero={num_ref}&ano={ano_ref}&itens=1",
+                    headers={'Accept': 'application/json'}, timeout=timeout)
+                dados_pl = r_pl.json().get('dados', []) if r_pl.ok else []
+                pl = dados_pl[0] if dados_pl else None
+                break
+            except Exception as e:
+                logger.warning(f"REQSN {cod_pdf}: tentativa {tentativa} de buscar o PL falhou: {e}")
+
+    if pl:
+        id_p = str(pl.get('id', ''))
+        if id_p in vistos_ids:
+            return None
+        vistos_ids.add(id_p)
+        logger.info(f"REQSN resolvido via API: {cod_pdf} → {sigla_ref} {num_ref}/{ano_ref} id={id_p}")
+        return _com_notas({
+            'id_principal':     id_p,
+            'projeto':          projeto_req,
+            'projeto_original': projeto_req,
+            'ementa':           texto_pdf or pl.get('ementa', ''),
+            'autor':            'Líderes',
+            'relator':          'Não atribuído',
+            'situacao':         'N/D',
+            'secao':            'N/D',
+            'destaques_emendas': [],
+        }, id_p)
+
+    # 3) Sem API: entra com o texto do PDF (id provisório; na próxima
+    #    atualização com a API no ar, vira o id do PL)
+    id_p = f"REQSN-{(sigla_ref or '')}{num_ref or ''}-{ano_ref or cod_pdf[5:]}"
+    if id_p in vistos_ids:
+        return None
+    vistos_ids.add(id_p)
+    logger.warning(f"REQSN {cod_pdf}: API indisponível — item criado com o texto do PDF (id {id_p})")
+    return _com_notas({
+        'id_principal':     id_p,
+        'projeto':          projeto_req,
+        'projeto_original': projeto_req,
+        'ementa':           texto_pdf or 'Requerimento sem número (texto no PDF da pauta).',
+        'autor':            'Líderes',
+        'relator':          'Não atribuído',
+        'situacao':         'N/D',
+        'secao':            'N/D',
+        'destaques_emendas': [],
+    }, id_p)
+
+
 def _item_pauta_por_codigo_api(cod_norm, notas, vistos_ids):
     """Monta um item da pauta a partir do código normalizado do PDF (ex.: 'PEC287/2016'),
     consultando a API de Dados Abertos. Devolve None se não achar."""
@@ -2040,6 +2130,7 @@ def fetch_pauta(evento_id, force_reload=False):
         # vierem da página da Câmara nesta atualização (ex.: a matéria em votação,
         # que muda de seção na página). Assim nada some da pauta ao atualizar.
         anteriores_por_codigo = {}
+        anteriores_reqsn = {}  # 'REQ s/nº ao PL X/AAAA' → item salvo (não depende da API)
         try:
             c.execute("SELECT json_pauta FROM pauta_cache_db WHERE evento_id = ?", (evento_id,))
             row_ant = c.fetchone()
@@ -2049,6 +2140,10 @@ def fetch_pauta(evento_id, force_reload=False):
                     cod_ant = cod_ant.split(' ao ')[0]
                     if cod_ant and it_ant.get('id_principal'):
                         anteriores_por_codigo[_normalizar_codigo(cod_ant)] = it_ant
+                    po_ant = it_ant.get('projeto_original') or ''
+                    if po_ant.startswith('REQ s/nº') and it_ant.get('id_principal') \
+                            and not str(it_ant.get('id_principal')).startswith('REQSN-'):
+                        anteriores_reqsn[po_ant] = it_ant
         except Exception as e:
             logger.warning(f"Não foi possível ler a pauta anterior (não crítico): {e}")
 
@@ -2112,50 +2207,15 @@ def fetch_pauta(evento_id, force_reload=False):
                         'saved_at':         notas.get(key, {}).get('saved_at', ''),
                         'destaques_emendas': []
                     })
-                elif cod_pdf.startswith('REQSN_'):
-                    # REQ s/n sem match na API — busca o PL referenciado diretamente
-                    m_ref = re.search(r'REQSN_((?:PL|PLP)(\d+)/(\d{4}))', cod_pdf)
-                    if m_ref:
-                        sigla_ref = 'PLP' if 'PLP' in m_ref.group(1) else 'PL'
-                        num_ref   = m_ref.group(2)
-                        ano_ref   = m_ref.group(3)
-                        try:
-                            r_pl = requests.get(
-                                f"https://dadosabertos.camara.leg.br/api/v2/proposicoes"
-                                f"?siglaTipo={sigla_ref}&numero={num_ref}&ano={ano_ref}&itens=1",
-                                headers={'Accept': 'application/json'}, timeout=8
-                            )
-                            dados_pl = r_pl.json().get('dados', []) if r_pl.ok else []
-                            if dados_pl:
-                                pl = dados_pl[0]
-                                id_pl = str(pl.get('id', ''))
-                                if id_pl in vistos_ids:
-                                    continue
-                                vistos_ids.add(id_pl)
-                                key = f"PROP_{id_pl}"
-                                projeto_req = f"REQ s/nº ao {sigla_ref} {num_ref}/{ano_ref}"
-                                itens.append({
-                                    'ordem':            str(len(itens) + 1),
-                                    'id_principal':     id_pl,
-                                    'projeto':          projeto_req,
-                                    'projeto_original': projeto_req,
-                                    'ementa':           pl.get('ementa', ''),
-                                    'autor':            'Líderes',
-                                    'relator':          'Não atribuído',
-                                    'situacao':         pl.get('statusProposicao', {}).get('descricaoSituacao', 'N/D') if isinstance(pl.get('statusProposicao'), dict) else 'N/D',
-                                    'secao':            'N/D',
-                                    'resumo_materia':   notas.get(key, {}).get('resumo_materia', ''),
-                                    'orientacao':       notas.get(key, {}).get('orientacao', ''),
-                                    'resumo_parecer':   notas.get(key, {}).get('resumo_parecer', ''),
-                                    'saved_by':         notas.get(key, {}).get('saved_by', ''),
-                                    'saved_at':         notas.get(key, {}).get('saved_at', ''),
-                                    'destaques_emendas': []
-                                })
-                                logger.info(f"REQSN resolvido via API: {cod_pdf} → {sigla_ref} {num_ref}/{ano_ref} id={id_pl}")
-                            else:
-                                logger.warning(f"REQSN: PL {num_ref}/{ano_ref} não encontrado na API")
-                        except Exception as e:
-                            logger.warning(f"Erro buscar PL para REQSN {cod_pdf}: {e}")
+                elif cod_pdf.startswith('REQSN'):
+                    # REQ s/nº sem match na API. Nunca pode sumir da pauta:
+                    # 1) reaproveita o item já salvo; 2) busca o PL referenciado na
+                    # API (com nova tentativa); 3) se nada der certo, entra com o
+                    # texto do próprio PDF.
+                    novo_req = _item_reqsn(evento_id, cod_pdf, notas, vistos_ids, anteriores_reqsn)
+                    if novo_req:
+                        novo_req['ordem'] = str(len(itens) + 1)
+                        itens.append(novo_req)
                 elif cod_pdf in anteriores_por_codigo:
                     # Não veio da página agora, mas já estava na pauta: mantém
                     ant = dict(anteriores_por_codigo[cod_pdf])
