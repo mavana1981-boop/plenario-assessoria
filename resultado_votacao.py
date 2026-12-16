@@ -237,13 +237,28 @@ def destaque(abertura):
 def v_do_texto(texto):
     """Reconstrói a votação a partir do texto gravado no aviso ("objeto — descrição [abertura]")."""
     texto = texto or ''
+    req = None
+    m = _RE_MARCA_REQ.search(texto)
+    if m:
+        req, texto = {'tipo': m.group(1).strip(), 'autor': m.group(2).strip()}, texto[:m.start()]
     abertura = ''
     m = re.search(r'\s*\[(Vota[cç][aã]o d[oa][^\[\]]*)\]?\s*$', texto)
     if m:
         abertura, texto = m.group(1), texto[:m.start()]
     desc = texto.split(' — ', 1)[1] if ' — ' in texto and not _norm(texto).startswith(('aprovad', 'rejeitad', 'mantid')) else texto
     obj = texto.split(' — ')[0] if desc != texto else ''
-    return {'descricao': desc, 'proposicaoObjeto': obj, 'descUltimaAberturaVotacao': abertura}
+    v = {'descricao': desc, 'proposicaoObjeto': obj, 'descUltimaAberturaVotacao': abertura}
+    if req:
+        v['_req'] = req
+    return v
+
+
+# Qual requerimento foi votado (tipo | autor), gravado no fim do texto do aviso: " {Req: Retirada de Pauta | Dep. X (PT/SC)}"
+_RE_MARCA_REQ = re.compile(r'\s*\{Req:\s*([^|{}]*?)\s*\|\s*([^{}]*)\}\s*$')
+
+
+def marca_req(req):
+    return f' {{Req: {req.get("tipo") or ""} | {req.get("autor") or ""}}}' if req and req.get('tipo') else ''
 
 
 def contar_votos(vid):
@@ -283,6 +298,10 @@ def cortar_texto(texto, limite=LIMITE_TEXTO):
     texto = texto or ''
     if len(texto) <= limite:
         return texto
+    m = _RE_MARCA_REQ.search(texto)
+    if m:
+        marca = texto[m.start():].strip()
+        return cortar_texto(texto[:m.start()], limite - len(marca) - 1) + ' ' + marca
     m = re.search(r'\s*\[(Vota[cç][aã]o d[oa][^\[\]]*)\]\s*$', texto)
     if not m:
         return texto[:limite]
@@ -345,6 +364,14 @@ def montar_resultado(v, buscar_item=None, nominal=True, prop_padrao=None):
             if pa.get('siglaTipo') and pa.get('numero') and pa.get('ano'):
                 props = [(str(pa['siglaTipo']).upper(), str(pa['numero']), str(pa['ano']))]
                 break
+    if not props and v.get('id'):   # o id da votação começa pelo id da proposição (2662639-36)
+        try:
+            import requerimento_votado as rq
+            p = rq.proposicao_por_id(rq.id_prop_da_votacao(v['id'])) if rq.id_prop_da_votacao(v['id']) else None
+            if p and p[0] != 'REQ':
+                props = [p]
+        except Exception as e:
+            logger.warning(f'[resultado] proposição da votação {v.get("id")}: {e}')
     if not props and prop_padrao:   # destaque sem proposição na descrição: a da votação vizinha
         props = [tuple(prop_padrao)]
     item = None
@@ -365,12 +392,20 @@ def montar_resultado(v, buscar_item=None, nominal=True, prop_padrao=None):
             rot = m_obj.group(1).strip()
             rot = rot[0].upper() + rot[1:]
             item['projeto'] = f'{rot} ao {sigla} {num}/{ano}'
+    if not objeto and props and not extrair_proposicoes(descricao):
+        objeto = '{} {}/{}'.format(*props[0])
     texto_aviso = f'{objeto} — {descricao}' if objeto and objeto not in descricao else descricao
     dtq = destaque(v.get('descUltimaAberturaVotacao'))
     if dtq:
         texto_aviso += f' [{" ".join(str(v["descUltimaAberturaVotacao"]).split())}]'
 
+    req = v.get('_req')
+    texto_aviso += marca_req(req)
+
     tipo, extras = classificar('Plenário', descricao)
+    if tipo == 'resultado_req' and req and req.get('tipo'):
+        extras['req'] = req['tipo']
+        extras['autor'] = req.get('autor') or ''
     if not nominal:
         return _simbolica(tipo, extras, item, descricao, aprovada, texto_aviso, dtq)
     if tipo in ('aprovado_nominal', 'rejeitado_nominal', 'aprovado_simbolico'):
@@ -409,8 +444,9 @@ def _simbolica(tipo, extras, item, descricao, aprovada, texto_aviso, dtq=None):
         if ok:
             extras['resultado'] = 'aprovado_simbolico'
             return 'resultado_req', montar('resultado_req', item, extras), texto_aviso
+        from mensagem_aviso import linha_autor
         return ('resultado_req', f'❌ O Requerimento de {_neg(extras.get("req"))} do {_neg(projeto)} '
-                f'foi *REJEITADO SIMBOLICAMENTE*', texto_aviso)
+                f'foi *REJEITADO SIMBOLICAMENTE*' + linha_autor(extras), texto_aviso)
     # Emenda / destaque / outros
     frase, aprovada, extra = _frase(descricao, aprovada, dtq)
     ok = aprovada in (1, True)
@@ -488,9 +524,15 @@ def _procurar(desde):
     for dh, vid, v in novas:
         nom = nominal.get(vid, False)
         try:
+            import requerimento_votado as rq
+            generico = rq.eh_requerimento_generico(v.get('descricao'))
+            if generico:
+                v['_req'] = rq.identificar_votacao(v)
             tipo, msg, texto = montar_resultado(v, buscar, nominal=nom, prop_padrao=v.get('_prop_padrao'))
-            av.registrar_aviso(TITULO if nom else TITULO_SIMB, cortar_texto(texto), mensagem_pronta=(tipo, msg),
-                               deduplicar=False)   # dois destaques podem ter o mesmo texto
+            aid = av.registrar_aviso(TITULO if nom else TITULO_SIMB, cortar_texto(texto), mensagem_pronta=(tipo, msg),
+                                     deduplicar=False)   # dois destaques podem ter o mesmo texto
+            if generico and not v.get('_req') and aid:
+                rq.agendar(aid, v, lambda a, vv, _n=nom, _b=buscar: _atualizar_aviso(a, vv, _n, _b))
             if nom:
                 publicadas += 1
             logger.info(f'[resultado] votação {vid} publicada ({"nominal" if nom else "simbólica"}, {tipo})')
@@ -499,6 +541,117 @@ def _procurar(desde):
         _marcar(vid)
         ja.add(vid)
     return publicadas
+
+
+def _atualizar_aviso(aviso_id, v, nominal, buscar=None):
+    """O requerimento foi identificado depois: refaz texto e mensagem do aviso (e envia, se automático)."""
+    tipo, msg, texto = montar_resultado(v, buscar, nominal=nominal, prop_padrao=v.get('_prop_padrao'))
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('UPDATE infoleg_avisos SET texto = ?, mensagem = ?, tipo_msg = ? WHERE id = ?',
+                  (cortar_texto(texto), msg, tipo, aviso_id))
+        conn.commit()
+    finally:
+        conn.close()
+    logger.info(f'[resultado] aviso {aviso_id}: requerimento identificado ({v["_req"]["tipo"]})')
+    try:
+        import whatsapp_envio
+        whatsapp_envio.enviar_aviso(aviso_id, msg)
+    except Exception as e:
+        logger.warning(f'[resultado] envio do aviso {aviso_id} atualizado: {e}')
+
+
+def _prop_do_aviso(texto, recebido_em, aviso_id, mensagem=''):
+    from mensagem_aviso import extrair_proposicoes
+    for fonte in (texto, mensagem):
+        ps = [p for p in extrair_proposicoes(fonte or '') if p[0] != 'REQ']
+        if ps:
+            return ps[0]
+    return prop_anterior(str(recebido_em), aviso_id) if recebido_em else None
+
+
+def completar_texto_req(aviso_id):
+    """Texto do aviso com o requerimento identificado (marcador {Req: ...}), ou None se não for resultado de
+    requerimento genérico ou se a tramitação ainda não disser qual foi. A votação é achada pela ordem: o n-ésimo
+    resultado de requerimento do dia da mesma proposição é a n-ésima votação de requerimento do dia na API."""
+    import requerimento_votado as rq
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT id, titulo, texto, recebido_em, mensagem FROM infoleg_avisos WHERE id = ?', (aviso_id,))
+        row = c.fetchone()
+        if not row or row[1] not in TITULOS:
+            return None
+        dia = str(row[3])[:10]
+        c.execute('SELECT id, texto, recebido_em, mensagem FROM infoleg_avisos WHERE titulo IN (?, ?) '
+                  'AND recebido_em >= ? AND recebido_em < ? AND id <= ? ORDER BY id', (*TITULOS, dia, dia + 'T', aviso_id))
+        do_dia = c.fetchall()
+    finally:
+        conn.close()
+    v = v_do_texto(row[2])
+    if v.get('_req') or not rq.eh_requerimento_generico(v.get('descricao')):
+        return None
+    prop = _prop_do_aviso(row[2], row[3], aviso_id, row[4])
+    if not prop:
+        return None
+    # Quantos resultados de requerimento (identificados ou não) da mesma proposição vieram antes neste dia
+    ordem = 0
+    for aid, txt, rec, men in do_dia:
+        if aid == aviso_id:
+            break
+        vv = v_do_texto(txt)
+        if (vv.get('_req') or rq.eh_requerimento_generico(vv.get('descricao'))) and _prop_do_aviso(txt, rec, aid, men) == prop:
+            ordem += 1
+    try:
+        pid = rq.id_da_proposicao(*prop)
+        n = _norm(v.get('descricao'))
+        req = rq.identificar(pid, dia, 1 if n.startswith('aprovad') else 0, ordem=ordem)
+    except Exception as e:
+        logger.warning(f'[resultado] identificação do requerimento do aviso {aviso_id}: {e}')
+        return None
+    if not req:
+        return None
+    texto = row[2] or ''
+    from mensagem_aviso import extrair_proposicoes
+    if not [p for p in extrair_proposicoes(texto) if p[0] != 'REQ']:
+        texto = '{} {}/{} — {}'.format(*prop, texto)   # a proposição fica no texto (refazer a mensagem não a perde)
+    return cortar_texto(f'{texto}{marca_req(req)}')
+
+
+def completar_requerimentos_recentes(dias=7):
+    """Na subida do app: resultados de requerimento sem dizer qual (últimos dias) ganham tipo e autor."""
+    desde = (datetime.now(_BRT) - timedelta(days=dias)).strftime('%Y-%m-%d')
+    conn = _get_conn()
+    c = conn.cursor()
+    try:
+        c.execute('SELECT id, titulo, texto, recebido_em FROM infoleg_avisos WHERE titulo IN (?, ?) '
+                  'AND recebido_em >= ? ORDER BY id', (*TITULOS, desde))
+        avisos = c.fetchall()
+    finally:
+        conn.close()
+    import requerimento_votado as rq
+    feitos = 0
+    for aid, tit, txt, rec in avisos:
+        vv = v_do_texto(txt)
+        if vv.get('_req') or not rq.eh_requerimento_generico(vv.get('descricao')):
+            continue
+        novo = completar_texto_req(aid)
+        if not novo:
+            continue
+        tipo, msg, _ = montar_resultado(v_do_texto(novo), None, nominal=(tit == TITULO),
+                                        prop_padrao=prop_anterior(str(rec), aid))
+        conn = _get_conn()
+        c = conn.cursor()
+        try:
+            c.execute('UPDATE infoleg_avisos SET texto = ?, mensagem = ?, tipo_msg = ? WHERE id = ?',
+                      (novo, msg, tipo, aid))
+            conn.commit()
+        finally:
+            conn.close()
+        feitos += 1
+    if feitos:
+        logger.info(f'[resultado] requerimentos identificados em avisos antigos: {feitos}')
 
 
 def prop_anterior(recebido_em, excluir_id=None):

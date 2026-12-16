@@ -32,6 +32,12 @@ def _strip_html(t):
 LACUNA = '_____'  # espaço à vista para completar antes de enviar
 
 
+def linha_autor(extras):
+    """Linha do autor do requerimento ("_Autor: Dep. Pedro Uczai (PT/SC)_"), quando se sabe."""
+    a = (extras or {}).get('autor')
+    return f'\n_Autor: {a}_' if a else ''
+
+
 def _neg(t):
     """*negrito*; sem texto, vira lacuna (*_____*)."""
     return f'*{t or LACUNA}*'
@@ -291,13 +297,14 @@ def montar(tipo, item, extras):
         v = extras.get('votos') or {'sim': '', 'nao': '', 'abs': ''}
         proj = f'do {_neg(projeto)}'
         base = f'O Requerimento de {_neg(req)} {proj}'
+        autor = linha_autor(extras)
         if res == 'aprovado_simbolico':
-            return f'✅ {base} foi *APROVADO SIMBOLICAMENTE*'
+            return f'✅ {base} foi *APROVADO SIMBOLICAMENTE*{autor}'
         linha_abs = f'\n*Abstenção*: {v["abs"]} votos' if v.get('abs') else ''
         votos = f'\n*SIM*: {v.get("sim") or LACUNA} votos\n*NÃO*: {v.get("nao") or LACUNA} votos{linha_abs}'
         if res == 'aprovado_nominal':
-            return f'✅ {base} foi *APROVADO*{votos}'
-        return f'❌ {base} foi *REJEITADO*{votos}'
+            return f'✅ {base} foi *APROVADO*{autor}{votos}'
+        return f'❌ {base} foi *REJEITADO*{autor}{votos}'
 
     if tipo in ('aprovado_nominal', 'rejeitado_nominal'):
         v = extras.get('votos') or {'sim': '', 'nao': '', 'abs': ''}

@@ -595,6 +595,22 @@ def regerar_mensagem(aviso_id):
         conn.close()
     if not row:
         return jsonify({'ok': False, 'erro': 'aviso não encontrado'}), 404
+    row = list(row)
+    try:
+        import resultado_votacao as rv
+        if row[1] in rv.TITULOS:   # resultado de requerimento sem dizer qual: tenta identificar agora
+            novo = rv.completar_texto_req(aviso_id)
+            if novo:
+                row[2] = novo
+                conn = _get_conn()
+                c = conn.cursor()
+                try:
+                    c.execute('UPDATE infoleg_avisos SET texto = ? WHERE id = ?', (novo, aviso_id))
+                    conn.commit()
+                finally:
+                    conn.close()
+    except Exception as e:
+        logger.warning(f'[avisos] identificação do requerimento do aviso {aviso_id}: {e}')
     tipo, msg = _mensagem_para(row[1], row[2], row[0])
     _gravar_mensagem(aviso_id, tipo, msg)
     from mensagem_aviso import ROTULOS
@@ -783,6 +799,7 @@ def init_avisos(app, get_conn, use_postgres):
             resultado_votacao.corrigir_antigos()
             resultado_votacao.completar_destaques_0912()
             resultado_votacao.completar_destaques_recentes()
+            resultado_votacao.completar_requerimentos_recentes()
         threading.Thread(target=_correcoes, daemon=True).start()
         logger.info('✅ Avisos do Infoleg prontos')
         threading.Thread(target=_preencher_antigos, daemon=True).start()
