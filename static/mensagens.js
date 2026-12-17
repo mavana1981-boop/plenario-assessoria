@@ -143,6 +143,63 @@ function inicializarModalMensagens() {
   const selItem = document.getElementById('select-item-msg');
   if (!selItem) return;
 
+  // Busca por texto no seletor de item
+  const buscaItem = document.getElementById('busca-item-msg');
+  const contadorBusca = document.getElementById('busca-item-msg-contador');
+  if (buscaItem) {
+    const normalizar = s => (s || '').toString().toLowerCase()
+      .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+    const placeholderOpt = selItem.querySelector('option[value=""]');
+    const todasOpcoes = Array.from(selItem.querySelectorAll('option')).filter(o => o.value !== '');
+    todasOpcoes.forEach(o => {
+      o._busca = normalizar([o.textContent, o.dataset.projeto, o.dataset.ementa,
+        o.dataset.autor, o.dataset.relator].join(' '));
+      o._itemNum = ((o.textContent.match(/Item\s+(\d+)/i) || [])[1]) || '';
+    });
+
+    const filtrarItens = () => {
+      const q = normalizar(buscaItem.value);
+      const termos = q ? q.split(' ') : [];
+      const atual = selItem.value;
+      const visiveis = todasOpcoes.filter(o => {
+        if (!termos.length) return true;
+        // Só número: casa com o nº do item ou com números do projeto
+        if (/^\d+$/.test(q)) return o._itemNum === q || o._busca.includes(q);
+        return termos.every(t => o._busca.includes(t));
+      });
+      selItem.innerHTML = '';
+      if (placeholderOpt) selItem.appendChild(placeholderOpt);
+      visiveis.forEach(o => selItem.appendChild(o));
+      if (contadorBusca) contadorBusca.textContent = termos.length ? `${visiveis.length}/${todasOpcoes.length}` : '';
+
+      if (visiveis.length === 1 && visiveis[0].value !== atual) {
+        selItem.value = visiveis[0].value;
+        selItem.dispatchEvent(new Event('change'));
+      } else if (visiveis.some(o => o.value === atual)) {
+        selItem.value = atual;
+      } else if (atual !== '') {
+        selItem.value = '';
+        selItem.dispatchEvent(new Event('change'));
+      }
+    };
+
+    buscaItem.addEventListener('input', filtrarItens);
+    buscaItem.addEventListener('keydown', e => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        const primeira = selItem.querySelector('option:not([value=""])');
+        if (primeira && primeira.value !== selItem.value) {
+          selItem.value = primeira.value;
+          selItem.dispatchEvent(new Event('change'));
+        }
+      } else if (e.key === 'Escape' && buscaItem.value) {
+        e.stopPropagation();
+        buscaItem.value = '';
+        filtrarItens();
+      }
+    });
+  }
+
   selItem.addEventListener('change', function() {
     const idx = this.value;
     itemAtual = idx !== '' ? itensData[parseInt(idx)] : null;

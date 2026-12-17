@@ -1691,6 +1691,12 @@
 
         <div class="mb-3" id="select-item-container">
           <label class="form-label fw-bold">Selecione o Item:</label>
+          <div class="input-group input-group-sm mb-2">
+            <span class="input-group-text"><i class="fas fa-search"></i></span>
+            <input type="search" class="form-control" id="busca-item-msg" autocomplete="off"
+              placeholder="Buscar por nº do item, projeto, ementa, autor ou relator...">
+            <span class="input-group-text text-muted small" id="busca-item-msg-contador"></span>
+          </div>
           <select class="form-select" id="select-item-msg">
             <option value="">-- Selecione --</option>
             {% for item in itens %}
