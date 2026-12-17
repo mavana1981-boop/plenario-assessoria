@@ -315,7 +315,7 @@ def montar(tipo, item, extras):
     return ''
 
 
-VERSAO = '3'  # mude quando o reconhecimento mudar: os avisos do log são refeitos uma vez
+VERSAO = '4'  # mude quando o reconhecimento mudar: os avisos do log são refeitos uma vez
 
 ROTULOS = {
     'apresentacao': 'Apresentação', 'votacao': 'Votação nominal', 'aprovado_simbolico': 'Aprovado simbolicamente',
@@ -324,6 +324,60 @@ ROTULOS = {
     'iniciada': 'Iniciada a Ordem do Dia', 'encerrada_ordem': 'Encerrada a Ordem do Dia',
     'encerrada_sessao': 'Encerrada a sessão',
 }
+
+
+def _lista_props(prop_padrao):
+    """Aceita uma proposição (sigla, num, ano) ou uma lista delas, sem repetir."""
+    if not prop_padrao:
+        return []
+    lista = [prop_padrao] if isinstance(prop_padrao[0], str) else list(prop_padrao)
+    out = []
+    for p in lista:
+        p = tuple(p)
+        if len(p) == 3 and p not in out:
+            out.append(p)
+    return out
+
+
+_PALAVRAS_VAZIAS = {'bloco', 'fdr', 'federacao', 'partido', 'lider', 'lideranca', 'do', 'da', 'de', 'dos', 'das',
+                    'o', 'a', 'e', 'ao', 'para', 'texto', 'dtq', 'destaque'}
+
+
+def _palavras(t):
+    return {w for w in re.findall(r'[a-z0-9]+', _norm(t)) if w not in _PALAVRAS_VAZIAS and len(w) > 1}
+
+
+def destaque_confere(extras, destaques):
+    """True se a lista de destaques da matéria tem o DTQ do aviso (mesmo número e, quando o aviso traz,
+    o mesmo partido ou o mesmo objeto)."""
+    m = re.match(r'DTQ (\d+)(?: \((.*)\))?$', (extras or {}).get('objeto') or '')
+    if not m:
+        return False
+    partido = _palavras(m.group(2) or '')
+    desc = _palavras((extras or {}).get('descricao_dtq') or '')
+    for d in destaques or []:
+        n = re.search(r'(\d+)', str(d.get('numero') or ''))
+        if not n or n.group(1).lstrip('0') != m.group(1).lstrip('0'):
+            continue
+        if not partido and not desc:
+            return True
+        if partido and partido & _palavras(d.get('autoria')):
+            return True
+        if desc and len(desc & _palavras(d.get('descricao'))) >= min(2, len(desc)):
+            return True
+    return False
+
+
+def _materia_do_destaque(extras, candidatos, buscar_item, buscar_destaques):
+    """Primeira matéria candidata (da mais recente para a mais antiga) em que o destaque do aviso existe."""
+    for sigla, num, ano in candidatos[:8]:
+        try:
+            item = buscar_item(sigla, num, ano, None)
+            if item and item.get('id_principal') and destaque_confere(extras, buscar_destaques(item['id_principal'])):
+                return item
+        except Exception:
+            continue
+    return None
 
 
 def gerar_mensagem(titulo, texto, buscar_item=None, buscar_destaques=None, prop_padrao=None):
@@ -340,11 +394,19 @@ def gerar_mensagem(titulo, texto, buscar_item=None, buscar_destaques=None, prop_
         # Em requerimento, a proposição da mensagem é a matéria a que ele se refere, não o REQ.
         if tipo == 'resultado_req' or (tipo == 'votacao' and (extras.get('objeto') or '').startswith('Requerimento')):
             props = [p for p in props if p[0] != 'REQ'] or props
-        if not props and prop_padrao and tipo == 'votacao' and (extras.get('objeto') or '').startswith('DTQ'):
-            props = [tuple(prop_padrao)]
+        dtq_sem_prop = (not props and tipo == 'votacao' and (extras.get('objeto') or '').startswith('DTQ'))
+        if dtq_sem_prop and prop_padrao:
+            candidatos = _lista_props(prop_padrao)
+            if buscar_item and buscar_destaques and re.match(r'DTQ \d+', extras.get('objeto') or ''):
+                # Só usa a matéria se o destaque existir nela (número + partido/objeto). Sem confirmação,
+                # a proposição fica em branco: matéria errada na mensagem é pior que lacuna.
+                item = _materia_do_destaque(extras, candidatos, buscar_item, buscar_destaques)
+                props = []
+            else:
+                props = candidatos[:1]
         m_item = _RE_ITEM.search(bruto)
         ordem = m_item.group(1) if m_item else None
-        if buscar_item:
+        if buscar_item and not item:
             for sigla, num, ano in props:
                 item = buscar_item(sigla, num, ano, None)
                 if item:

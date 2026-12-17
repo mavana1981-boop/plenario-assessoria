@@ -307,25 +307,36 @@ def destaques_da_proposicao(id_proposicao):
 
 
 def _prop_em_votacao(recebido_em=None):
-    """Proposição do aviso mais recente que cita uma (a matéria em votação), até `recebido_em`.
-    Usada quando o aviso de votação nominal de um DTQ não diz de qual matéria é."""
+    """Matérias candidatas a "a matéria em votação", da mais provável para a menos: as citadas nos avisos
+    do dia (mais recente primeiro) e depois as da pauta do dia. Usada quando o aviso de votação nominal
+    de um DTQ não diz de qual matéria é — cada candidata só vale se o DTQ existir nela."""
     from mensagem_aviso import extrair_proposicoes
     ate = recebido_em if recebido_em and len(recebido_em) > 10 else _agora().strftime('%Y-%m-%d %H:%M:%S')
     dia = ate[:10]
+    out = []
     conn = _get_conn()
     c = conn.cursor()
     try:
         c.execute('SELECT texto FROM infoleg_avisos WHERE recebido_em <= ? AND recebido_em >= ? '
                   'ORDER BY recebido_em DESC, id DESC LIMIT 40', (ate, dia))
         for (txt,) in c.fetchall():
-            ps = [p for p in extrair_proposicoes(txt or '') if p[0] != 'REQ']
-            if ps:
-                return ps[0]
+            for p in extrair_proposicoes(txt or ''):
+                if p[0] != 'REQ' and p not in out:
+                    out.append(p)
     except Exception as e:
         logger.warning(f'[avisos] matéria em votação: {e}')
     finally:
         conn.close()
-    return None
+    try:
+        for _, itens in _pautas_recentes(dia)[:1]:
+            for it in itens:
+                orig = (it.get('projeto_original') or it.get('projeto') or '').split(' ao ')[0]
+                for p in extrair_proposicoes(orig)[:1]:
+                    if p not in out:
+                        out.append(p)
+    except Exception as e:
+        logger.warning(f'[avisos] pauta para matéria em votação: {e}')
+    return out or None
 
 
 def gerar_mensagem_aviso(titulo, texto, recebido_em=None):

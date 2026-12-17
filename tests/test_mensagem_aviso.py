@@ -122,3 +122,23 @@ def test_votacao_nominal_de_urgencia_sem_a_palavra_requerimento():
 def test_resultado_de_urgencia_sem_a_palavra_requerimento():
     tipo, _ = gerar_mensagem('Infoleg', 'Aprovada a urgência para apreciação do PL 2338/2023')
     assert tipo == 'resultado_req'
+
+
+def test_dtq_sem_proposicao_nao_usa_materia_antiga():
+    """16/12: "DTQ 3 - NOVO - PREFERÊNCIA PARA O TEXTO ORIGINAL" saiu com o PL 1381/2026 (dia do Ceará),
+    citado num aviso anterior, em vez da matéria em votação."""
+    t = 'Plenário: Votação nominal iniciada às 21:39 - DTQ 3 - NOVO - PREFERÊNCIA PARA O TEXTO ORIGINAL'
+    itens = {('PL', '1381', '2026'): {'projeto': 'PL 1381/2026', 'id_principal': '111', 'ementa': 'Dia do Ceará'},
+             ('PLP', '50', '2026'): {'projeto': 'PLP 50/2026', 'id_principal': '222', 'ementa': 'Outra matéria'}}
+    dtqs = {'111': [], '222': [{'numero': 'DTQ 3', 'autoria': 'NOVO', 'descricao': 'Preferência para o texto original'}]}
+    busca = lambda s, n, a, o: itens.get((s, n, a))
+    cands = [('PL', '1381', '2026'), ('PLP', '50', '2026')]
+    tipo, msg = gerar_mensagem('Infoleg', t, busca, lambda i: dtqs[i], prop_padrao=cands)
+    assert '_DTQ 3 (NOVO)_ - PLP 50/2026' in msg and '1381' not in msg
+    # nenhuma candidata tem o DTQ → proposição em branco, nunca a errada
+    tipo, msg = gerar_mensagem('Infoleg', t, busca, lambda i: [], prop_padrao=cands)
+    assert '_DTQ 3 (NOVO)_ - _____' in msg and '1381' not in msg and 'Ceará' not in msg
+    # DTQ 3 de outro partido na matéria antiga não vale
+    dtqs2 = {'111': [{'numero': 'DTQ 3', 'autoria': 'PT', 'descricao': 'Emenda 5'}], '222': dtqs['222']}
+    tipo, msg = gerar_mensagem('Infoleg', t, busca, lambda i: dtqs2[i], prop_padrao=cands)
+    assert 'PLP 50/2026' in msg
